@@ -6,9 +6,6 @@ using Flux, Zygote, MLDatasets, JLD2, Statistics, Printf, Random
 include("FluxQuant.jl")
 include("FluxActFnc.jl")
 
-folder = "runs"  # sub-directory in which to save
-isdir(folder) || mkdir(folder)
-
 function generateFilename(nHL,a1,a2,bits,nData=60000)
 	bWFile = "simple"
 	for h=1:length(nHL)
@@ -169,7 +166,7 @@ function setOptDefaults(opts=Dict())
 	opts[:nHL] = nHL = haskey(opts,:nHL) ? opts[:nHL] : (28^2,32,)
 	println("Topology: ",nHL)
 
-	opts[:tanhp] = tanhp = haskey(opts,:tanhp) ? opts[:tanhp] : 4	#steepness of tanh
+	opts[:tanhp] = tanhp = haskey(opts,:tanhp) ? opts[:tanhp] : 0	#steepness of tanh
 
 	print("Tanh steepness factor: ",tanhp)
 	if tanhp == 0
@@ -178,7 +175,7 @@ function setOptDefaults(opts=Dict())
 		println("")
 	end
 
-	opts[:gem] = gem = haskey(opts,:gem) ? opts[:gem] : 2	#geminating width of tanh (0 value yields normal tanh)
+	opts[:gem] = gem = haskey(opts,:gem) ? opts[:gem] : 0	#geminating width of tanh (0 value yields normal tanh)
 	println("Tanh gemination width: ",gem)
 	opts[:nData] = nData = haskey(opts,:nData) ? opts[:nData] : 60000
 	println("Number of training samples: ",nData)
@@ -189,7 +186,7 @@ function setOptDefaults(opts=Dict())
 	opts[:useWReg] = useWReg = haskey(opts,:useWReg) ? opts[:useWReg] : false
 	println("Using weight regularisation: ",useWReg)
 	opts[:loss_fnc] = haskey(opts,:loss_fnc) ? opts[:loss_fnc] : (useSoftmax ? Flux.crossentropy : Flux.logitcrossentropy)
-	opts[:batchsize] = batchsize = haskey(opts,:batchsize) ? opts[:batchsize] : 256
+	opts[:batchsize] = batchsize = haskey(opts,:batchsize) ? opts[:batchsize] : 100
 	println("Using batch size: ",batchsize)
 	opts[:useLatent] = useLatent = haskey(opts,:useLatent) ? opts[:useLatent] : false
 
@@ -216,6 +213,7 @@ function setOptDefaults(opts=Dict())
 		fname = joinpath(folder, fname)
 		opts[:filename] = fname*".jld2"
 	end
+	opts[:timelimit] = haskey(opts,:timelimit) ? opts[:timelimit] : 1600
 	println("Using filename: ",opts[:filename])
 
 	return opts
@@ -225,7 +223,7 @@ using JuMP, Gurobi
 function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 	setOptDefaults(opts)
 	if fluxmodel==nothing
-		fluxmodel = generateFullyConnectedModel(opts[:nHL]; act=opts[:q_act], bits=opts[:bits], useSoftmax=opts[:useSoftmax])
+		fluxmodel = generateFullyConnectedModel(opts[:nHL]; act=opts[:q_act], bits=0, useSoftmax=opts[:useSoftmax])
 	end
 	soln[:model] = fluxmodel
 	permdata = haskey(opts,:permdata) ? opts[:permdata] : false
@@ -239,6 +237,10 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 		nL[l] = nHL[l+1]
 	end
 	nL[L] = 10
+	opts[:nL] = nL
+
+	N=sum(nL[l] for l=1:L)
+
 	eta = Dict()
 	eta[1,1],eta[1,-1] = 0,1.0/256
 	for l=2:(L-1)
@@ -247,7 +249,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 
 	uu = Dict()
 	act = Dict()
-	act[0] = data[:train_x] 
+	act[0] = data[:train_x]
 	act[L] = 2*data[:train_y] .- 1.f0
 	gap=4
 	
@@ -261,25 +263,46 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 	hingeExpr,hingeTerms=Dict(),Dict()
 	maxGaps=Dict()
 	WRegTerms,bRegTerms=Dict(),Dict()
-	lIdxLast = 0
 	WMax = opts[:bits] > 0 ? opts[:bits] : 1
+	WMin = -WMax
 	for lIdx=1:L
-		W[lIdx] = @variable(model, [i=1:nL[lIdx],j=1:nL[lIdxLast]])
+		W[lIdx] = @variable(model, [i=1:nL[lIdx],j=1:nL[lIdx-1]])
 		b[lIdx] = @variable(model, [i=1:nL[lIdx]])
 		for i=1:nL[lIdx]
 			set_integer(b[lIdx][i])
-			set_lower_bound(b[lIdx][i],-WMax)
-			set_upper_bound(b[lIdx][i], WMax)
-			for j=1:nL[lIdxLast]
-				set_lower_bound(W[lIdx][i,j],-WMax)
+			#set_lower_bound(b[lIdx][i], WMin)
+			#set_upper_bound(b[lIdx][i], WMax)
+			for j=1:nL[lIdx-1]
+				set_lower_bound(W[lIdx][i,j], WMin)
 				set_upper_bound(W[lIdx][i,j], WMax)
 				set_integer(W[lIdx][i,j])
 			end
 		end
-		preact[lIdx] = @expression(model, [i=1:nL[lIdx], xi=1:nData], 
-			sum( W[lIdx][i,j]*act[lIdxLast][j,xi] for j=1:nL[lIdxLast] ) + b[lIdx][i] )
-
-		lIdxLast = lIdx
+		
+		if lIdx>1 && haskey(opts,:McCormick) && opts[:McCormick]
+			uu[lIdx,:preact] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData])
+			if true
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData], 
+				uu[lIdx-1,:act][j,xi] --> { uu[lIdx,:preact][i,j,xi] == W[lIdx][i,j] })
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData], 
+				!uu[lIdx-1,:act][j,xi] --> { uu[lIdx,:preact][i,j,xi] == 0 })
+			else
+			uu[lIdx,:preact] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData])
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
+				uu[lIdx,:preact][i,j,xi] >=  WMin*uu[lIdx-1,:act][j,xi])
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
+				uu[lIdx,:preact][i,j,xi] >=  WMax*uu[lIdx-1,:act][j,xi] + W[lIdx][i,j] - WMax)
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
+				uu[lIdx,:preact][i,j,xi] <=  WMax*uu[lIdx-1,:act][j,xi]) 
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
+				uu[lIdx,:preact][i,j,xi] <=  WMin*uu[lIdx-1,:act][j,xi] + W[lIdx][i,j] - WMin)
+			end
+			preact[lIdx] = @expression(model, [i=1:nL[lIdx], xi=1:nData], 
+				sum( -W[lIdx][i,j] + 2*uu[lIdx,:preact][i,j,xi] for j=1:nL[lIdx-1] ) + b[lIdx][i] )
+		else
+			preact[lIdx] = @expression(model, [i=1:nL[lIdx], xi=1:nData], 
+				sum( W[lIdx][i,j]*act[lIdx-1][j,xi] for j=1:nL[lIdx-1] ) + b[lIdx][i] )
+		end
 	end
 	for lIdx=1:(L-1)
 		@constraint(model, [i=1:nL[lIdx],xi=1:nData],  
@@ -296,11 +319,24 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 	end
 	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= hingeExpr[L][i,xi])
 	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= 3*hingeExpr[L][i,xi] - 2*gap)
-	@objective(model,Min, 1.0/nData*sum( hingeTerms[L][i,xi] for i=1:nL[L],xi=1:nData))
+
+	for lIdx=1:L
+		uu[lIdx,:b] = @variable(model,[i=1:nL[lIdx]])
+		for i=1:nL[lIdx]
+			set_lower_bound(uu[lIdx,:b][i],0)
+		end
+		@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= -b[lIdx][i]-1)
+		@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= b[lIdx][i]-1)
+	end
 	
-	set_attribute(model, "TimeLimit", 1000)
+	@objective(model,Min, (1.0/nData)*sum( hingeTerms[L][i,xi] for i=1:nL[L],xi=1:nData) 
+		+ 1.0/(nData*N)*sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ))
+	
+	set_attribute(model, "TimeLimit", opts[:timelimit])
 	set_attribute(model, "Threads", 0)
-	set_attribute(model, "NoRelHeurTime",1000)
+	if opts[:alg] == "NoRel"
+		set_attribute(model, "NoRelHeurTime",opts[:timelimit])
+	end
 	#set_attribute(model, "Method", 2)
 	if false
 		set_silent(model)
@@ -309,12 +345,14 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 	println("Termination status: ",termination_status(model))
 	println("Primal status: ",primal_status(model))
 	if primal_status(model) != MOI.NO_SOLUTION
-		WVal,bVal=Dict(),Dict()
+		soln[:WModel],soln[:bModel]=Dict(),Dict()
 		for lIdx=1:L
-			WVal[lIdx] = Flux.trainable(fluxmodel).layers[lIdx].weight
-			WVal[lIdx][:,:] = round.(value.(W[lIdx]))
-			bVal[lIdx] = Flux.trainable(fluxmodel).layers[lIdx].bias
-			bVal[lIdx][:] = round.(value.(b[lIdx]))
+			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
+			soln[:WModel][lIdx] = Float32.(round.(value.(W[lIdx])))
+			WVal[:,:] = soln[:WModel][lIdx][:,:]
+			bVal = Flux.trainable(fluxmodel).layers[lIdx].bias
+			soln[:bModel][lIdx] = Float32.(round.(value.(b[lIdx])))
+			bVal[:] = soln[:bModel][lIdx][:]
 		end
 		println("Optimal value: ",objective_value(model))
 		println("Optimal bound: ",objective_bound(model))
@@ -681,7 +719,7 @@ function generateFullyConnectedModelFromState(filename, nHL; act=act, bits=0, us
 end
 
 function printTableRow(model,opts,data,soln)
-	print("FluxQ&  ",opts[:nData])
+	print(opts[:alg],"&  ",opts[:nData])
 	print("&  ")
 	for l=2:length(opts[:nHL])
 		print(opts[:nHL][l])
@@ -728,10 +766,16 @@ opts[:SGDParams] = []
 #opts[:balW] = true
 #opts[:useWNormL2] = 1.f-5
 #opts[:useWNormL1] = 1.f-5
+#opts[:alg] = "SGD+STE"
+opts[:alg] = "NoRel"
+opts[:McCormick] = true
 
 
-#ttime = @elapsed data,soln = setupSGDSTEModel(opts)
-ttime = @elapsed data,soln = setupMICPModel(opts)
+if opts[:alg] == "SGD+STE"
+	ttime = @elapsed data,soln = setupSGDSTEModel(opts)
+elseif opts[:alg] == "NoRel" || opts[:alg] == "BnB"
+	ttime = @elapsed data,soln = setupMICPModel(opts)
+end
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 printTableRow(soln[:model],opts,data,soln)
