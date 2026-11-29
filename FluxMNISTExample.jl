@@ -119,9 +119,12 @@ function simple_accuracy(in_model, x::Matrix{Float32}, y, useSoftmax, loss_fnc)
 	end
 	iscorrect = Flux.onecold(y_hat) .== Flux.onecold(y)  # BitVector
 	acc1 = round(100 * mean(iscorrect); digits=2)
-	maxP = [maximum(y_hat[:,i]) for i=1:size(y_hat)[2]]
-	iscorrect[maxP .<= 0.5] .= 0
-	acc2 = round(100 * mean(iscorrect); digits=2)
+
+	#maxP = [maximum(y_hat[:,xi]) for xi=1:size(y_hat)[2]]
+	#iscorrect[maxP .<= 0.5] .= 0
+	#acc2 = round(100 * mean(iscorrect); digits=2)
+	iscorrect2 = [sum( y_hat[:,xi].*y[:,xi] ) for xi=1:size(y)[2]] .> 0.5
+	acc2 = round(100* mean(iscorrect2); digits=2)
 
 	loss = ce_exact(y_hat,y)
 	#loss = loss_fnc(y_hat, y)  # did not include softmax in the model
@@ -177,6 +180,7 @@ function setOptDefaults(opts=Dict())
 
 	opts[:gem] = gem = haskey(opts,:gem) ? opts[:gem] : 0	#geminating width of tanh (0 value yields normal tanh)
 	println("Tanh gemination width: ",gem)
+	#print("&  tanh",opts[:tanhp],"-",opts[:gem])
 	opts[:nData] = nData = haskey(opts,:nData) ? opts[:nData] : 60000
 	println("Number of training samples: ",nData)
 	opts[:nEpochs] = nEpochs = haskey(opts,:nEpochs) ? opts[:nEpochs] : 100
@@ -204,12 +208,59 @@ function setOptDefaults(opts=Dict())
 	else
 		q_act = opts[:q_act] 
 	end
+	opts[:lossdescr] = "CE"
 	
 	if haskey(opts,:filename)
 		fname = opts[:filename]
 		opts[:filename] = fname*".jld2"
 	else
 		fname = generateFilename(nHL,tanhp,gem,bits)
+		fname = joinpath(folder, fname)
+		opts[:filename] = fname*".jld2"
+	end
+	println("Using filename: ",opts[:filename])
+
+	return opts
+end
+function setOptDefaultsMICP(opts=Dict())
+	opts[:bits] = bits = haskey(opts,:bits) ? opts[:bits] : 1
+	if bits > 0
+		println("Number of quantisation bits: ",bits)
+	elseif bits < 0
+		println("Using binarization (W in {-1,1}.")
+	else
+		println("Not using any quantisation.")
+	end
+	opts[:nHL] = nHL = haskey(opts,:nHL) ? opts[:nHL] : (28^2,32,)
+	println("Topology: ",nHL)
+
+	opts[:nData] = nData = haskey(opts,:nData) ? opts[:nData] : 60000
+	println("Number of training samples: ",nData)
+	opts[:useSoftmax] = useSoftmax = haskey(opts,:useSoftmax) ? opts[:useSoftmax] : true
+	println("Softmax built into model: ",useSoftmax)
+	opts[:loss_fnc] = haskey(opts,:loss_fnc) ? opts[:loss_fnc] : (useSoftmax ? Flux.crossentropy : Flux.logitcrossentropy)
+	opts[:useWReg] = useWReg = haskey(opts,:useWReg) ? opts[:useWReg] : false
+	println("Using weight regularisation: ",useWReg)
+
+	if !haskey(opts,:act)
+		opts[:act] = act = actfncs[0,0]
+	else
+		act = opts[:act]
+	end
+	if !haskey(opts,:q_act)
+		opts[:q_act] = q_act = q_actfncs[0,0]
+	else
+		q_act = opts[:q_act] 
+	end
+
+	opts[:hingeLgap] = haskey(opts,:hingeLgap) ? opts[:hingeLgap] : 4
+	opts[:lossdescr] = "hinge-"*string(opts[:hingeLgap])
+	
+	if haskey(opts,:filename)
+		fname = opts[:filename]
+		opts[:filename] = fname*".jld2"
+	else
+		fname = generateFilename(nHL,0,0,bits)
 		fname = joinpath(folder, fname)
 		opts[:filename] = fname*".jld2"
 	end
@@ -221,7 +272,7 @@ end
 
 using JuMP, Gurobi 
 function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
-	setOptDefaults(opts)
+	setOptDefaultsMICP(opts)
 	if fluxmodel==nothing
 		fluxmodel = generateFullyConnectedModel(opts[:nHL]; act=opts[:q_act], bits=0, useSoftmax=opts[:useSoftmax])
 	end
@@ -251,7 +302,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 	act = Dict()
 	act[0] = data[:train_x]
 	act[L] = 2*data[:train_y] .- 1.f0
-	gap=4
+	gapL=opts[:hingeLgap]
 	
 	model = direct_model(Gurobi.Optimizer())
 	for lIdx=1:(L-1)
@@ -312,13 +363,13 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 	end
 
 	uu[:softmax] = @variable(model,[xi=1:nData])
-	hingeExpr[L] = @expression(model, [i=1:nL[L],xi=1:nData], gap - act[L][i,xi]*(preact[L][i,xi] - uu[:softmax][xi]) )
+	hingeExpr[L] = @expression(model, [i=1:nL[L],xi=1:nData], gapL - act[L][i,xi]*(preact[L][i,xi] - uu[:softmax][xi]) )
 	hingeTerms[L] = @variable(model, [i=1:nL[L],xi=1:nData])
 	for i=1:nL[L],xi=1:nData
 		set_lower_bound(hingeTerms[L][i,xi],0.0)
 	end
 	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= hingeExpr[L][i,xi])
-	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= 3*hingeExpr[L][i,xi] - 2*gap)
+	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= 3*hingeExpr[L][i,xi] - 2*gapL)
 
 	for lIdx=1:L
 		uu[lIdx,:b] = @variable(model,[i=1:nL[lIdx]])
@@ -353,6 +404,13 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 			bVal = Flux.trainable(fluxmodel).layers[lIdx].bias
 			soln[:bModel][lIdx] = Float32.(round.(value.(b[lIdx])))
 			bVal[:] = soln[:bModel][lIdx][:]
+
+			#println("Average     W[",l,"]           : ",mean(W[l]), " with std: ",std(W[l]))
+			#println("Average     b[",l,"]           : ",mean(b[l]), " with std: ",std(b[l]))
+			println("Average |W[",lIdx,"]| saturation: ",
+				mean(abs.(WVal)), " with std: ",std(abs.(WVal)))
+			println("Average |b[",lIdx,"]| saturation: ",
+				mean(abs.(bVal)), " with std: ",std(abs.(bVal)), " with maxabs: ",maximum(abs.(bVal)) )
 		end
 		println("Optimal value: ",objective_value(model))
 		println("Optimal bound: ",objective_bound(model))
@@ -729,7 +787,8 @@ function printTableRow(model,opts,data,soln)
 	end
 	train_acc1,train_acc,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
 	test_acc1,test_acc,_ = simple_accuracy(model, data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
-	print("&  tanh",opts[:tanhp],"-",opts[:gem])
+	#print("&  tanh",opts[:tanhp],"-",opts[:gem])
+	print("&  ",opts[:lossdescr])
 	print("&  ",Int(round(soln[:ttime])))
 	@printf("&  %.2e",loss)
 	print("&  ",round(train_acc;digits=2))
@@ -769,6 +828,8 @@ opts[:SGDParams] = []
 #opts[:alg] = "SGD+STE"
 opts[:alg] = "NoRel"
 opts[:McCormick] = true
+opts[:hingeLgap] = 4 
+opts[:timelimit] = 3600
 
 
 if opts[:alg] == "SGD+STE"
