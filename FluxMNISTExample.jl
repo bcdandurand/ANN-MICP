@@ -271,51 +271,53 @@ function setOptDefaultsMICP(opts=Dict())
 end
 
 using JuMP, Gurobi 
-function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
+function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	setOptDefaultsMICP(opts)
 	if fluxmodel==nothing
 		fluxmodel = generateFullyConnectedModel(opts[:nHL]; act=opts[:q_act], bits=0, useSoftmax=opts[:useSoftmax])
 	end
-	soln[:model] = fluxmodel
+	M[:fluxmodel] = fluxmodel
 	permdata = haskey(opts,:permdata) ? opts[:permdata] : false
-	data = getMNISTData(opts; rando=permdata)
+	M[:data] = data = getMNISTData(opts; rando=permdata)
 	nData = opts[:nData]
 
 	nHL = opts[:nHL]
-	L = length(nHL)
+	M[:L] = L = length(nHL)
 	nL = Dict()
 	for l=0:(L-1)
 		nL[l] = nHL[l+1]
 	end
 	nL[L] = 10
-	opts[:nL] = nL
+	opts[:nL] = M[:nL] = nL
 
-	N=sum(nL[l] for l=1:L)
+	M[:nHO] = nHO = sum(nL[l] for l=1:L)
+	M[:nE] = nE = sum( nL[l]*nL[l-1] for l=1:L)
 
 	eta = Dict()
 	eta[1,1],eta[1,-1] = 0,1.0/256
 	for l=2:(L-1)
 		eta[l,1],eta[l,-1] = 0,1
 	end
+	M[:eta] = eta
 
-	uu = Dict()
-	act = Dict()
+	M[:uu] = uu = Dict()
+	M[:act] = act = Dict()
 	act[0] = data[:train_x]
 	act[L] = 2*data[:train_y] .- 1.f0
-	gapL=opts[:hingeLgap]
+	M[:gapL] = gapL=opts[:hingeLgap]
 	
-	model = direct_model(Gurobi.Optimizer())
+	M[:model] = model = direct_model(Gurobi.Optimizer())
 	for lIdx=1:(L-1)
 		uu[lIdx,:act] = @variable(model, [i=1:nL[lIdx],xi=1:nData], Bin)
 		act[lIdx] = @expression(model, [i=1:nL[lIdx],xi=1:nData], 2*uu[lIdx,:act][i,xi] - 1)
 	end
-	W,b,preact=Dict(),Dict(),Dict()
+	M[:W],M[:b],M[:preact] = W,b,preact = Dict(),Dict(),Dict()
 	WAbs,bAbs=Dict(),Dict()
 	hingeExpr,hingeTerms=Dict(),Dict()
 	maxGaps=Dict()
 	WRegTerms,bRegTerms=Dict(),Dict()
-	WMax = opts[:bits] > 0 ? opts[:bits] : 1
-	WMin = -WMax
+	M[:WMax] = WMax = opts[:bits] > 0 ? opts[:bits] : 1
+	M[:WMin] = WMin = -WMax
 	for lIdx=1:L
 		W[lIdx] = @variable(model, [i=1:nL[lIdx],j=1:nL[lIdx-1]])
 		b[lIdx] = @variable(model, [i=1:nL[lIdx]])
@@ -371,6 +373,18 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= hingeExpr[L][i,xi])
 	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= 3*hingeExpr[L][i,xi] - 2*gapL)
 
+	M[:WReg] = WReg = 0.0
+	if haskey(opts,:WDensity)
+		M[:WReg] = WReg = @variable(model)
+		set_lower_bound(WReg,0)
+		for lIdx=1:L
+			uu[lIdx,:W] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]])
+			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >= -W[lIdx][i,j])
+			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >=  W[lIdx][i,j])
+		end
+		@constraint(model, WReg >= sum(sum(uu[lIdx,:W][i,j] for i=1:nL[lIdx],j=1:nL[lIdx-1]) for lIdx=1:L) -opts[:WDensity]*nE)
+	end
+	M[:bReg] = bReg = 0.0
 	for lIdx=1:L
 		uu[lIdx,:b] = @variable(model,[i=1:nL[lIdx]])
 		for i=1:nL[lIdx]
@@ -378,11 +392,48 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 		end
 		@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= -b[lIdx][i]-1)
 		@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= b[lIdx][i]-1)
+		M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ) )
 	end
 	
 	@objective(model,Min, (1.0/nData)*sum( hingeTerms[L][i,xi] for i=1:nL[L],xi=1:nData) 
-		+ 1.0/(nData*N)*sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ))
-	
+		+ 1.0/(nData*nHO)*bReg + (1.0/nHO)*WReg)
+	return M
+end
+function fixAllWb(M)
+	model=M[:model]
+	fluxmodel=M[:fluxmodel]
+	L=M[:L]
+	W=M[:W]
+	b=M[:b]
+	nL=M[:nL]
+	for l=1:L
+		WVal = Flux.trainable(fluxmodel).layers[l].weight
+		bVal = Flux.trainable(fluxmodel).layers[l].bias
+		for i=1:nL[l]
+			for j=1:nL[l-1]
+				fix(W[l][i,j],WVal[i,j];force=true)
+			end
+			fix(b[l][i],bVal[i];force=true)
+		end
+	end
+end
+function unfixAllWb(M)
+	return
+end
+function fixAllAct(M)
+	return
+end
+function unfixAllAct(M)
+	return
+end
+function solveMICPModel(M,opts; soln=Dict() )
+	model = soln[:model] = M[:model]
+	fluxmodel = soln[:fluxmodel] = M[:fluxmodel]
+	data = M[:data]
+	L=M[:L]
+	W=M[:W]
+	b=M[:b]
+
 	set_attribute(model, "TimeLimit", opts[:timelimit])
 	set_attribute(model, "Threads", 0)
 	if opts[:alg] == "NoRel"
@@ -397,6 +448,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 	println("Primal status: ",primal_status(model))
 	if primal_status(model) != MOI.NO_SOLUTION
 		soln[:WModel],soln[:bModel]=Dict(),Dict()
+		soln[:aaVal]=Dict()
 		for lIdx=1:L
 			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
 			soln[:WModel][lIdx] = Float32.(round.(value.(W[lIdx])))
@@ -404,6 +456,9 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 			bVal = Flux.trainable(fluxmodel).layers[lIdx].bias
 			soln[:bModel][lIdx] = Float32.(round.(value.(b[lIdx])))
 			bVal[:] = soln[:bModel][lIdx][:]
+			if lIdx < L
+				soln[:aaVal][lIdx] = round.(value.(M[:uu][lIdx,:act]))
+			end
 
 			#println("Average     W[",l,"]           : ",mean(W[l]), " with std: ",std(W[l]))
 			#println("Average     b[",l,"]           : ",mean(b[l]), " with std: ",std(b[l]))
@@ -415,13 +470,13 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, soln=Dict())
 		println("Optimal value: ",objective_value(model))
 		println("Optimal bound: ",objective_bound(model))
 		println("Solve time: ",solve_time(model))
-		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(soln[:model],data[:train_data],opts[:useSoftmax],opts[:loss_fnc])
-		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(soln[:model],data[:test_data],opts[:useSoftmax],opts[:loss_fnc])
+		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_data],opts[:useSoftmax],opts[:loss_fnc])
+		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_data],opts[:useSoftmax],opts[:loss_fnc])
 		println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
 	else
 		println("No solution found.")
 	end
-	return data,soln
+	return soln
 end
 
 function setupSGDSTEModel(opts=Dict(); model=nothing)
@@ -830,15 +885,18 @@ opts[:alg] = "NoRel"
 opts[:McCormick] = true
 opts[:hingeLgap] = 4 
 opts[:timelimit] = 3600
+#opts[:WDensity] = 0.7
 
 
 if opts[:alg] == "SGD+STE"
 	ttime = @elapsed data,soln = setupSGDSTEModel(opts)
 elseif opts[:alg] == "NoRel" || opts[:alg] == "BnB"
-	ttime = @elapsed data,soln = setupMICPModel(opts)
+	ttime = @elapsed M = setupMICPModel(opts)
+	data = M[:data]
+	ttime += @elapsed soln = solveMICPModel(M,opts)
 end
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
-printTableRow(soln[:model],opts,data,soln)
+printTableRow(soln[:fluxmodel],opts,data,soln)
 
 ######End of running
