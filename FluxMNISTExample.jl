@@ -480,8 +480,19 @@ function solveMICPModel(M,opts; soln=Dict() )
 		soln[:WModel],soln[:bModel]=Dict(),Dict()
 		soln[:aaVal]=Dict()
 		soln[:actVal]=Dict()
+		soln[:preact]=Dict()
 		soln[:actVal][0] = M[:act][0]
 		soln[:actVal][L] = M[:act][L]
+		for lIdx=1:L
+			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
+			soln[:WModel][lIdx] = Float32.(round.(value.(W[lIdx])))
+			WVal[:,:] = soln[:WModel][lIdx][:,:]
+			bVal = Flux.trainable(fluxmodel).layers[lIdx].bias
+			soln[:bModel][lIdx] = Float32.(round.(value.(b[lIdx])))
+			bVal[:] = soln[:bModel][lIdx][:]
+		end
+		fixLayerWb(M; useLayers=[1,])
+		optimize!(model)
 		for lIdx=1:L
 			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
 			soln[:WModel][lIdx] = Float32.(round.(value.(W[lIdx])))
@@ -493,6 +504,8 @@ function solveMICPModel(M,opts; soln=Dict() )
 				soln[:aaVal][lIdx] = round.(value.(M[:uu][lIdx,:act]))
 				soln[:actVal][lIdx] = round.(value.(M[:act][lIdx]))
 			end
+			soln[:preact][lIdx] = value.(M[:preact][lIdx])
+			
 
 			#println("Average     W[",l,"]           : ",mean(W[l]), " with std: ",std(W[l]))
 			#println("Average     b[",l,"]           : ",mean(b[l]), " with std: ",std(b[l]))
@@ -504,6 +517,7 @@ function solveMICPModel(M,opts; soln=Dict() )
 		println("Optimal value: ",objective_value(model))
 		println("Optimal bound: ",objective_bound(model))
 		println("Solve time: ",solve_time(model))
+		unfixLayerWb(M; useLayers=[1,])
 		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,opts[:data][:train_data],opts[:useSoftmax],opts[:loss_fnc])
 		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,opts[:data][:test_data],opts[:useSoftmax],opts[:loss_fnc])
 		println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
