@@ -183,22 +183,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	return M
 end
 function fixAllWb(M)
-	model=M[:model]
-	fluxmodel=M[:fluxmodel]
-	L=M[:L]
-	W=M[:W]
-	b=M[:b]
-	nL=M[:nL]
-	for l=1:L
-		WVal = Flux.trainable(fluxmodel).layers[l].weight
-		bVal = Flux.trainable(fluxmodel).layers[l].bias
-		for i=1:nL[l]
-			for j=1:nL[l-1]
-				fix(W[l][i,j],WVal[i,j];force=true)
-			end
-			fix(b[l][i],bVal[i];force=true)
-		end
-	end
+	fixLayerWb(M)
 end
 function fixLayerWb(M; useLayers=1:M[:L])
 	model=M[:model]
@@ -217,6 +202,9 @@ function fixLayerWb(M; useLayers=1:M[:L])
 			fix(b[l][i],bVal[i];force=true)
 		end
 	end
+end
+function unfixAllWb(M)
+	unfixLayerWb(M)
 end
 function unfixLayerWb(M; useLayers=1:M[:L])
 	model=M[:model]
@@ -312,6 +300,66 @@ function solveMICPModel(M,opts; soln=Dict() )
 	end
 	return soln
 end
+function solveMICPModelBCD(M,opts; soln=Dict() )
+	model = soln[:model] = M[:model]
+	fluxmodel = soln[:fluxmodel] = M[:fluxmodel]
+	data = M[:data]
+	L=M[:L]
+	W=M[:W]
+	b=M[:b]
+	WMin,WMax=M[:WMin],M[:WMax]
+	nsteps = 20
+	soln[:WModel],soln[:bModel]=Dict(),Dict()
+	#Initialise to random ints
+	for lIdx=1:L
+		WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
+		soln[:WModel][lIdx] = Float32.(rand(WMin:WMax, size(WVal)...))
+		WVal[:,:] = soln[:WModel][lIdx]
+		bVal = Flux.trainable(fluxmodel).layers[lIdx].bias
+		soln[:bModel][lIdx] = zeros(Float32,size(bVal)...)
+		bVal[:] .= 0.f0
+	end
+	fixLayerWb(M)
+	set_attribute(model, "Threads", 0)
+	set_attribute(model, "TimeLimit", 60)
+	set_attribute(model, "NoRelHeurTime",60)
+	set_silent(model)
+	for n=1:nsteps
+		println("BCD step $n.")
+		for l=L:-1:1
+			unfixLayerWb(M; useLayers=[l,])
+			optimize!(model)
+			if primal_status(model) != MOI.NO_SOLUTION
+				WVal = Flux.trainable(fluxmodel).layers[l].weight
+				soln[:WModel][l] = Float32.(round.(value.(W[l])))
+				WVal[:,:] = soln[:WModel][l] 
+				bVal = Flux.trainable(fluxmodel).layers[l].bias
+				soln[:bModel][l] = Float32.(round.(value.(b[l])))
+				bVal[:] = soln[:bModel][l] 
+				soln[:opt] = objective_value(model)
+				println("Optimal value: ",objective_value(model))
+				println("Optimal bound: ",objective_bound(model))
+				println("Solve time: ",solve_time(model))
+			else
+				println("Block update failed.")
+			end
+			fixLayerWb(M; useLayers=[l,])
+			soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
+			soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
+			soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
+			println("Full training accuracy (weak/strong) + ce_loss:   ",soln[:q_trainfull_acc1]," ",soln[:q_trainfull_acc2], " + ", soln[:q_lossfull])
+			println("Training accuracy (weak/strong) + ce_loss:   ",soln[:q_train_acc1]," ",soln[:q_train_acc2]," + ",soln[:q_loss])
+			println("Testing accuracy (weak/strong):   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
+			if haskey(soln,:opt) && soln[:opt] < 1e-4
+				break
+			end
+		end
+		if haskey(soln,:opt) && soln[:opt] < 1e-4
+			break
+		end
+	end
+	return soln
+end
 
 #***************
 function fixAllAct(M,soln; useLayers=1:(M[:L]-1))
@@ -343,22 +391,22 @@ function unfixAllAct(M; useLayers=1:(M[:L]-1))
 	return
 end
 function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=300, nThreads=0, silent=false, WReg=1.0, bReg=1.0, useLayers=1:(opts[:L]-1) )
-        model = M[:model]
-        nData = M[:nData]
-        eta = M[:eta]
+	model = M[:model]
+	nData = M[:nData]
+	eta = M[:eta]
 	lOut = L = M[:L]
 	data = M[:data]
 	gapO = M[:gapL]
 	aaVal = soln[:aaVal]
 	fluxmodel = M[:fluxmodel]
 
-        nL = M[:nL]
+	nL = M[:nL]
 	nHO = M[:nHO]
 
-        W,b,preact,act=M[:W],M[:b],M[:preact],M[:act]
-        WAbs,bAbs=Dict(),Dict()
-        hingeExpr=M[:hingeExpr]
-        maxGaps=Dict()
+	W,b,preact,act=M[:W],M[:b],M[:preact],M[:act]
+	WAbs,bAbs=Dict(),Dict()
+	hingeExpr=M[:hingeExpr]
+	maxGaps=Dict()
 
 	WReg = M[:WReg]
 	bReg = M[:bReg]
@@ -367,51 +415,51 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=300, nThreads=0
 	fixLayerWb(M; useLayers=unusedLayers)
 	fixAllAct(M,soln; useLayers=1:(L-1))
 
-        for lIdx=useLayers
+	for lIdx=useLayers
 		if lIdx < lOut
 			hingeExpr[lIdx] = @expression(model, [i=1:nL[lIdx],xi=1:nData], gapN - act[lIdx][i,xi]*preact[lIdx][i,xi] )
-                        if gapN > 0
-                                maxGaps[lIdx] = @variable(model, [i=1:nL[lIdx]])
-                                for i=1:nL[lIdx]
-                                        set_lower_bound(maxGaps[lIdx][i],0.0)
-                                end
-                        else
-                                maxGaps[lIdx] = zeros(nL[lIdx])
-                        end
-                else
-                        maxGaps[lIdx] = @variable(model, [i=1:nL[lIdx]])
-                        for i=1:nL[lIdx]
-                                set_lower_bound(maxGaps[lIdx][i],0.0)
-                        end
-                end
+			if gapN > 0
+				maxGaps[lIdx] = @variable(model, [i=1:nL[lIdx]])
+				for i=1:nL[lIdx]
+					set_lower_bound(maxGaps[lIdx][i],0.0)
+				end
+			else
+				maxGaps[lIdx] = zeros(nL[lIdx])
+			end
+		else
+			maxGaps[lIdx] = @variable(model, [i=1:nL[lIdx]])
+			for i=1:nL[lIdx]
+				set_lower_bound(maxGaps[lIdx][i],0.0)
+			end
+		end
 
-                if lIdx == lOut || gapN > 0
-                        @constraint(model,[i=1:nL[lIdx],xi=1:nData], length(maxGaps[lIdx])*maxGaps[lIdx][i] >= hingeExpr[lIdx][i,xi])
-                        #@constraint(model,[i=1:nL[lIdx],xi=1:nData], 2*maxGaps[lIdx][i] >= -hingeExpr[lIdx][i,xi] - 1)
-                end
-        end
+		if lIdx == lOut || gapN > 0
+			@constraint(model,[i=1:nL[lIdx],xi=1:nData], length(maxGaps[lIdx])*maxGaps[lIdx][i] >= hingeExpr[lIdx][i,xi])
+			#@constraint(model,[i=1:nL[lIdx],xi=1:nData], 2*maxGaps[lIdx][i] >= -hingeExpr[lIdx][i,xi] - 1)
+		end
+	end
 	@objective(model,Min, sum( sum( maxGaps[lIdx][i] for i=1:nL[lIdx]) for lIdx=useLayers) + 1.0/(nData*nHO)*bReg + (1.0/nHO)*WReg)
-        
-        set_attribute(model, "TimeLimit", timeLim)
-        set_attribute(model, "Threads", nThreads)
-        #set_attribute(model, "Method", 2)
-        if silent
-                set_silent(model)
-        end
-        optimize!(model)
-        println("Termination status: ",termination_status(model))
-        println("Primal status: ",primal_status(model))
-        if primal_status(model) != MOI.NO_SOLUTION
-                WVal,bVal=Dict(),Dict()
-                for lIdx=useLayers
-                        WVal[lIdx] = round.(value.(W[lIdx]))
-                        bVal[lIdx] = round.(value.(b[lIdx]))
-                        println("Max gaps: ",round.(value.(maxGaps[lIdx]); digits=2))
-                end
-                println("Optimal value: ",objective_value(model))
-                println("Optimal bound: ",objective_bound(model))
-                println("Solve time: ",solve_time(model))
-                #loadMNIST_Soln(ann, ""; soln=ann.params, W=WVal,b=bVal)
+	
+	set_attribute(model, "TimeLimit", timeLim)
+	set_attribute(model, "Threads", nThreads)
+	#set_attribute(model, "Method", 2)
+	if silent
+		set_silent(model)
+	end
+	optimize!(model)
+	println("Termination status: ",termination_status(model))
+	println("Primal status: ",primal_status(model))
+	if primal_status(model) != MOI.NO_SOLUTION
+		WVal,bVal=Dict(),Dict()
+		for lIdx=useLayers
+			WVal[lIdx] = round.(value.(W[lIdx]))
+			bVal[lIdx] = round.(value.(b[lIdx]))
+			println("Max gaps: ",round.(value.(maxGaps[lIdx]); digits=2))
+		end
+		println("Optimal value: ",objective_value(model))
+		println("Optimal bound: ",objective_bound(model))
+		println("Solve time: ",solve_time(model))
+		#loadMNIST_Soln(ann, ""; soln=ann.params, W=WVal,b=bVal)
 
 		for lIdx=useLayers
 			WFlux = Flux.trainable(fluxmodel).layers[lIdx].weight
@@ -427,29 +475,34 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=300, nThreads=0
 		soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
 		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
 		println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
-        else
-                println("No update of weights and biases.")
-        end
+	else
+		println("No update of weights and biases.")
+	end
 	unfixLayerWb(M; useLayers=unusedLayers)
 	unfixAllAct(M; useLayers=1:(L-1))
-        return soln
+	return soln
 end
 #***************
 
 # Setup running options
 opts=Dict()
 opts[:nHL]=(28^2,32,)
-opts[:alg] = "NoRel"
+opts[:alg] = "BCD"
+#opts[:alg] = "NoRel"
 opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
-	opts[:nData]=100
-	opts[:permdata] = true
-	opts[:McCormick] = true
-	opts[:hingeLgap] = 4 
-	opts[:timelimit] = 3600
-	#opts[:WDensity] = 0.7
-	ttime = @elapsed M = setupMICPModel(opts)
-	data = M[:data]
+opts[:nData]=100
+opts[:permdata] = true
+opts[:McCormick] = true
+opts[:hingeLgap] = 4 
+opts[:timelimit] = 3600
+#opts[:WDensity] = 0.7
+ttime = @elapsed M = setupMICPModel(opts)
+data = M[:data]
+if opts[:alg] == "NoRel"
 	ttime += @elapsed soln = solveMICPModel(M,opts)
+elseif opts[:alg] == "BCD"
+	ttime += @elapsed soln = solveMICPModelBCD(M,opts)
+end
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 printTableRow(soln[:fluxmodel],opts,data,soln)
