@@ -6,6 +6,9 @@ using Flux, Zygote, MLDatasets, JLD2, Statistics, Printf, Random
 include("FluxQuant.jl")
 include("FluxActFnc.jl")
 
+folder = "runs"  # sub-directory in which to save
+isdir(folder) || mkdir(folder)
+
 function generateFilename(nHL,a1,a2,bits,nData=60000)
 	bWFile = "simple"
 	for h=1:length(nHL)
@@ -64,13 +67,13 @@ end
 # It takes a few seconds to read from disk each time, so do this once:
 function getMNISTData(opts; rando=false, data=Dict())
 	nData = opts[:nData]
-	train_data_full = MLDatasets.MNIST()  # i.e. split=:train
+	train_data_full = data[:train_data_full] = MLDatasets.MNIST()  # i.e. split=:train
 	dIdx = 1:60000
 	if rando
 		dIdx = randperm(60000)
 	end
 	data[:Xi] = dIdx[1:nData]
-	train_data = data[:train_data] = MNIST(train_data_full.metadata, train_data_full.split, 
+	train_data = data[:train_data] = MLDatasets.MNIST(train_data_full.metadata, train_data_full.split, 
 		train_data_full.features[:,:,data[:Xi]], train_data_full.targets[data[:Xi]])
 
 	test_data = data[:test_data] = MLDatasets.MNIST(split=:test)
@@ -518,9 +521,12 @@ function solveMICPModel(M,opts; soln=Dict() )
 		println("Optimal bound: ",objective_bound(model))
 		println("Solve time: ",solve_time(model))
 		unfixLayerWb(M; useLayers=[1,])
-		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,opts[:data][:train_data],opts[:useSoftmax],opts[:loss_fnc])
-		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,opts[:data][:test_data],opts[:useSoftmax],opts[:loss_fnc])
-		println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
+		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
+		soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
+		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
+		println("Full training accuracy (weak/strong) + ce_loss:   ",soln[:q_trainfull_acc1]," ",soln[:q_trainfull_acc2], " + ", soln[:q_lossfull])
+		println("Training accuracy (weak/strong) + ce_loss:   ",soln[:q_train_acc1]," ",soln[:q_train_acc2]," + ",soln[:q_loss])
+		println("Testing accuracy (weak/strong):   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
 	else
 		println("No solution found.")
 	end
@@ -637,8 +643,9 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=300, nThreads=0
 			println("Average |b[",lIdx,"]| saturation: ",
 				mean(abs.(bVal[lIdx])), " with std: ",std(abs.(bVal[lIdx])), " with maxabs: ",maximum(abs.(bVal[lIdx])) )
 		end
-		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_data],opts[:useSoftmax],opts[:loss_fnc])
-		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_data],opts[:useSoftmax],opts[:loss_fnc])
+		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
+		soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
+		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
 		println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
         else
                 println("No update of weights and biases.")
@@ -666,15 +673,18 @@ function setupSGDSTEModel(opts=Dict(); model=nothing)
 
 	soln = trainSGDSTE(model, data, opts)
 	
-	soln[:model] = generateFullyConnectedModelFromState(opts[:filename], opts[:nHL]; act=opts[:q_act], bits=opts[:bits], useSoftmax=opts[:useSoftmax])
-	soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(soln[:model],data[:train_data],opts[:useSoftmax],opts[:loss_fnc])
-	soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(soln[:model],data[:test_data],opts[:useSoftmax],opts[:loss_fnc])
+	fluxmodel = soln[:fluxmodel] = generateFullyConnectedModelFromState(opts[:filename], opts[:nHL]; act=opts[:q_act], bits=opts[:bits], useSoftmax=opts[:useSoftmax])
+	soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
+	if opts[:nData] < 60000
+		soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
+	end
+	soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
 	println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
 
 	W,b = Dict(),Dict()
 	for l=1:length(opts[:nHL])
-		W[l] = soln[:model].layers[l].weight
-		b[l] = soln[:model].layers[l].bias
+		W[l] = soln[:fluxmodel].layers[l].weight
+		b[l] = soln[:fluxmodel].layers[l].bias
 		#println("Average     W[",l,"]           : ",mean(W[l]), " with std: ",std(W[l]))
 		#println("Average     b[",l,"]           : ",mean(b[l]), " with std: ",std(b[l]))
 		println("Average |W[",l,"]| saturation: ",mean(abs.(W[l])), " with std: ",std(abs.(W[l])))
@@ -682,7 +692,7 @@ function setupSGDSTEModel(opts=Dict(); model=nothing)
 	end
 	
 	#filename2 = fname*"q.jld2"
-	JLD2.jldsave(opts[:filename]; model_state = Flux.state(soln[:model])) # |> cpu)
+	JLD2.jldsave(opts[:filename]; model_state = Flux.state(soln[:fluxmodel])) # |> cpu)
 	return data,soln
 end
 
@@ -1017,6 +1027,12 @@ function printTableRow(model,opts,data,soln)
 	print("&  ",Int(round(soln[:ttime])))
 	@printf("&  %.2e",loss)
 	print("&  ",round(train_acc;digits=2))
+	if haskey(soln,:q_lossfull)
+		@printf("&  %.2e",soln[:q_lossfull])
+		print("&  ",round(soln[:q_trainfull_acc2];digits=2))
+		#println("Full training accuracy (weak/strong) + ce_loss:   ",soln[:q_trainfull_acc1]," ",soln[:q_trainfull_acc2], " + ", soln[:q_lossfull])
+	end
+
 	print("&  ",round(test_acc;digits=2))
 	println("\\\\")
 end
@@ -1026,42 +1042,42 @@ end
 #testFlux(filename; actfun=q_act, bits=bits)
 
 # Setup running options
-#=
 opts=Dict()
 opts[:nHL]=(28^2,32,)
-opts[:nEpochs]=10
-opts[:tanhp]=0
-opts[:gem]=0
-opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
-#opts[:nData]=60000
-opts[:nData]=100
-opts[:permdata] = opts[:nData] < 60000 ? true : false
-opts[:batchsize] = 100
-opts[:useProx] = 0
-#alpha = sum( (opts[:nHL][i-1]+1)*opts[:nHL][i] for i=2:length(opts[:nHL])) + (opts[:nHL][length(opts[:nHL])]+1)*10
-#opts[:useLatent] = true
-opts[:nGD] = 1
-#opts[:printsubits] = true
-opts[:SGD] = :Adam
-opts[:SGDParams] = []
-#opts[:WbInt] = 0
-#opts[:bZero] = true
-#opts[:useSoftmax] = false
-#opts[:useHingeLoss] = true
-#opts[:balW] = true
-#opts[:useWNormL2] = 1.f-5
-#opts[:useWNormL1] = 1.f-5
 #opts[:alg] = "SGD+STE"
 opts[:alg] = "NoRel"
-opts[:McCormick] = true
-opts[:hingeLgap] = 4 
-opts[:timelimit] = 3600
-#opts[:WDensity] = 0.7
+opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
 
 
 if opts[:alg] == "SGD+STE"
+	opts[:nEpochs]=100
+	opts[:tanhp]=0
+	opts[:gem]=0
+	opts[:nData]=60000
+	opts[:batchsize] = 100
+	opts[:permdata] = opts[:nData] < 60000 ? true : false
+	opts[:useProx] = 0
+	#alpha = sum( (opts[:nHL][i-1]+1)*opts[:nHL][i] for i=2:length(opts[:nHL])) + (opts[:nHL][length(opts[:nHL])]+1)*10
+	#opts[:useLatent] = true
+	opts[:nGD] = 1
+	#opts[:printsubits] = true
+	opts[:SGD] = :Adam
+	opts[:SGDParams] = []
+	#opts[:WbInt] = 0
+	#opts[:bZero] = true
+	#opts[:useSoftmax] = false
+	#opts[:useHingeLoss] = true
+	#opts[:balW] = true
+	#opts[:useWNormL2] = 1.f-5
+	#opts[:useWNormL1] = 1.f-5
 	ttime = @elapsed data,soln = setupSGDSTEModel(opts)
 elseif opts[:alg] == "NoRel" || opts[:alg] == "BnB"
+	opts[:nData]=100
+	opts[:permdata] = true
+	opts[:McCormick] = true
+	opts[:hingeLgap] = 4 
+	opts[:timelimit] = 3600
+	#opts[:WDensity] = 0.7
 	ttime = @elapsed M = setupMICPModel(opts)
 	data = M[:data]
 	ttime += @elapsed soln = solveMICPModel(M,opts)
@@ -1069,5 +1085,4 @@ end
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 printTableRow(soln[:fluxmodel],opts,data,soln)
-=#
 ######End of running
