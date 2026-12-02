@@ -508,7 +508,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 		println("Average |W[",lIdx,"]| saturation: ",
 			mean(abs.(WVal)), " with std: ",std(abs.(WVal)))
 		println("Average |b[",lIdx,"]| saturation: ",
-			mean(abs.(bVal)), " with std: ",std(abs.(bVal[lIdx])), " with maxabs: ",maximum(abs.(bVal)) )
+			mean(abs.(bVal)), " with std: ",std(abs.(bVal)), " with maxabs: ",maximum(abs.(bVal)) )
 	end
 	println("\nFinal model evaluation:")
 	evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
