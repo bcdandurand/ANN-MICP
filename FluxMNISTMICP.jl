@@ -386,6 +386,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 		for clblk=1:length(bcdDecomp)
 			println("Block cross-layer: ",bcdDecomp[clblk])
 			unfixWbIdx(M; unfixIdx=bcdDecomp[clblk])
+			set_attribute(model, "NoRelHeurTime",timeLimit)
 			optimize!(model)
 			if primal_status(model) != MOI.NO_SOLUTION
 				for l=keys(bcdDecomp[clblk])
@@ -422,6 +423,12 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 		for l=1:L
 			println("Block layer: $l")
 			unfixLayerWb(M; useLayers=[l,])
+			if l==L
+				# BnB most efficient since no indicator constraints are active
+				set_attribute(model,"NoRelHeurTime",0.0)
+			else
+				set_attribute(model, "NoRelHeurTime",timeLimit)
+			end
 			optimize!(model)
 			if primal_status(model) != MOI.NO_SOLUTION
 				WVal = Flux.trainable(fluxmodel).layers[l].weight
