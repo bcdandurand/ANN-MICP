@@ -378,13 +378,13 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 	set_attribute(model, "Threads", 0)
 	set_attribute(model, "TimeLimit", timeLimit)
 	set_attribute(model, "NoRelHeurTime",timeLimit)
-	set_attribute(model, "SolutionLimit",100)
+	#set_attribute(model, "SolutionLimit",100)
 	set_silent(model)
 	bcdDecomp = crossLayerDecomp(M)
 	for n=1:nsteps
-		println("BCD step $n.")
+		println("\n\nBCD step $n.")
 		for clblk=1:length(bcdDecomp)
-			println("Block cross-layer: ",bcdDecomp[clblk])
+			println("\nBlock cross-layer: ",bcdDecomp[clblk])
 			unfixWbIdx(M; unfixIdx=bcdDecomp[clblk])
 			set_attribute(model, "NoRelHeurTime",timeLimit)
 			optimize!(model)
@@ -400,9 +400,8 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 					bVal[ii] = soln[:bModel][l][ii]
 				end
 				soln[:opt] = objective_value(model)
-				print("Optimal value: ",objective_value(model))
-				print("    Optimal bound: ",objective_bound(model))
-				println("    Solve time: ",solve_time(model))
+				print("Optimal value | bound: ",round(objective_value(model);digits=2)," | ",round(objective_bound(model);digits=2))
+				println("    Solve time: ",round(solve_time(model);digits=1))
 			else
 				println("Block update failed.")
 			end
@@ -410,9 +409,14 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 			soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
 			soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
 			soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
-			println("Full training accuracy (weak/strong) & ce_loss:   ",soln[:q_trainfull_acc1]," ",soln[:q_trainfull_acc2], " & ", soln[:q_lossfull])
-			println("Training accuracy (weak/strong) & ce_loss:   ",soln[:q_train_acc1]," ",soln[:q_train_acc2]," & ",soln[:q_loss])
-			println("Testing accuracy (weak/strong):   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
+			@printf("Accuracy (weak|strong) Training: (%6.2f | %6.2f)    Full Training: (%6.2f | %6.2f)    Testing: (%6.2f | %6.2f)\n",
+				soln[:q_train_acc1],soln[:q_train_acc2],
+				soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],
+				soln[:q_test_acc1],soln[:q_test_acc2])
+			@printf("CE Loss (training | full): (%.2e | %.2e)\n", soln[:q_loss], soln[:q_lossfull])
+			#println("Training accuracy (weak/strong) & ce_loss:   ",soln[:q_trainfull_acc1]," ",soln[:q_trainfull_acc2], " & ", soln[:q_lossfull])
+			#println("Training accuracy (weak/strong) & ce_loss:   ",soln[:q_train_acc1]," ",soln[:q_train_acc2]," & ",soln[:q_loss])
+			#println("Testing accuracy (weak/strong):   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
 			if haskey(soln,:opt) && soln[:opt] < 1e-4
 				break
 			end
@@ -421,7 +425,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 			break
 		end
 		for l=1:L
-			println("Block layer: $l")
+			println("\nBlock layer: $l")
 			unfixLayerWb(M; useLayers=[l,])
 			if l==L
 				# BnB most efficient since no indicator constraints are active
@@ -438,9 +442,8 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 				soln[:bModel][l] = Float32.(round.(value.(b[l])))
 				bVal[:] = soln[:bModel][l] 
 				soln[:opt] = objective_value(model)
-				print("Optimal value: ",objective_value(model))
-				print("    Optimal bound: ",objective_bound(model))
-				println("    Solve time: ",solve_time(model))
+				print("Optimal value | bound: ",round(objective_value(model);digits=2)," | ",round(objective_bound(model);digits=2))
+				println("    Solve time: ",round(solve_time(model);digits=1))
 			else
 				println("Block update failed.")
 			end
@@ -448,9 +451,11 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 			soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
 			soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
 			soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
-			println("Full training accuracy (weak/strong) & ce_loss:   ",soln[:q_trainfull_acc1]," ",soln[:q_trainfull_acc2], " & ", soln[:q_lossfull])
-			println("Training accuracy (weak/strong) & ce_loss:   ",soln[:q_train_acc1]," ",soln[:q_train_acc2]," & ",soln[:q_loss])
-			println("Testing accuracy (weak/strong):   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
+			@printf("Accuracy (weak|strong) Training: (%6.2f | %6.2f)    Full Training: (%6.2f | %6.2f)    Testing: (%6.2f | %6.2f)\n",
+				soln[:q_train_acc1],soln[:q_train_acc2],
+				soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],
+				soln[:q_test_acc1],soln[:q_test_acc2])
+			@printf("CE Loss (training | full): (%.2e | %.2e)\n", soln[:q_loss], soln[:q_lossfull])
 			if haskey(soln,:opt) && soln[:opt] < 1e-4
 				break
 			end
@@ -462,7 +467,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 	unfixLayerWb(M)
 	set_attribute(model, "TimeLimit", 7200)
 	set_attribute(model, "NoRelHeurTime",7200)
-	set_attribute(model, "SolutionLimit",10000)
+	#set_attribute(model, "SolutionLimit",10000)
 	return soln
 end
 
