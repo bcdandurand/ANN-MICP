@@ -334,25 +334,59 @@ function solveMICPModel(M,opts; soln=Dict() )
 	end
 	return soln
 end
-function crossLayerDecomp(M)
+function crossLayerDecomp(M,opts)
 	model=M[:model]
 	L=M[:L]
 	nL=M[:nL]
 	blockIdx=1
-	bcdDecomp = Dict()
-	for l=(L-1):-1:1
-		bcdDecomp[blockIdx] = Dict()
-		bcdDecomp[blockIdx][l+1]=(1:nL[l+1],1:2:nL[l])
-		bcdDecomp[blockIdx][l]=(2:2:nL[l],1:nL[l-1])
-		blockIdx += 1
+	bcdDecomp,bcdBnB = Dict(),Dict()
+	if !haskey(opts,:bcdopts)
+		opts[:bcdopts]=Dict()
 	end
-	for l=(L-1):-1:1
-		bcdDecomp[blockIdx] = Dict()
-		bcdDecomp[blockIdx][l+1]=(1:nL[l+1],2:2:nL[l])
-		bcdDecomp[blockIdx][l]=(1:2:nL[l],1:nL[l-1])
-		blockIdx += 1
+	if !haskey(opts[:bcdopts],:X)
+		opts[:bcdopts][:X]=true
 	end
-	return bcdDecomp
+	if !haskey(opts[:bcdopts],:fH)
+		opts[:bcdopts][:fH]=true
+	end
+	if !haskey(opts[:bcdopts],:bH)
+		opts[:bcdopts][:bH]=false
+	end
+	#Cross-layer blocks
+	if opts[:bcdopts][:X]
+		for l=(L-1):-1:1
+			bcdDecomp[blockIdx] = Dict()
+			bcdDecomp[blockIdx][l+1]=(1:nL[l+1],1:2:nL[l])
+			bcdDecomp[blockIdx][l]=(2:2:nL[l],1:nL[l-1])
+			bcdBnB[blockIdx]=false
+			blockIdx += 1
+		end
+		for l=(L-1):-1:1
+			bcdDecomp[blockIdx] = Dict()
+			bcdDecomp[blockIdx][l+1]=(1:nL[l+1],2:2:nL[l])
+			bcdDecomp[blockIdx][l]=(1:2:nL[l],1:nL[l-1])
+			bcdBnB[blockIdx]=false
+			blockIdx += 1
+		end
+	end
+	#Layer blocks
+	if opts[:bcdopts][:fH]
+		for l=1:L
+			bcdDecomp[blockIdx] = Dict()
+			bcdDecomp[blockIdx][l]=(1:nL[l],1:nL[l-1])
+			bcdBnB[blockIdx] = l==L ? true : false
+			blockIdx += 1
+		end
+	end
+	if opts[:bcdopts][:bH]
+		for l=L:-1:1
+			bcdDecomp[blockIdx] = Dict()
+			bcdDecomp[blockIdx][l]=(1:nL[l],1:nL[l-1])
+			bcdBnB[blockIdx] = l==L ? true : false
+			blockIdx += 1
+		end
+	end
+	return bcdDecomp,bcdBnB
 end
 function evaluateModel(fluxmodel,opts,data,soln; updateBest=true)
 	soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
@@ -401,20 +435,25 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 
 
 	fixLayerWb(M)
-	timeLimit = Int(60*opts[:nData]/100)
+	timeLimitSP = Int(60*opts[:nData]/100)
+	totalSolveTime = 0
 	set_attribute(model, "Threads", 0)
-	set_attribute(model, "TimeLimit", timeLimit)
-	set_attribute(model, "NoRelHeurTime",timeLimit)
+	set_attribute(model, "TimeLimit", timeLimitSP)
+	set_attribute(model, "NoRelHeurTime",timeLimitSP)
 	#set_attribute(model, "SolutionLimit",100)
 	set_silent(model)
-	bcdDecomp = crossLayerDecomp(M)
+	bcdDecomp,bcdBnB = crossLayerDecomp(M,opts)
 	for n=1:nsteps
 		println("\n\nBCD step $n.")
 		for clblk=1:length(bcdDecomp)
 			println("\nBlock cross-layer: ",bcdDecomp[clblk])
 			unfixWbIdx(M; unfixIdx=bcdDecomp[clblk])
-			set_attribute(model, "NoRelHeurTime",timeLimit)
-			optimize!(model)
+			if bcdBnB[clblk]
+				set_attribute(model, "NoRelHeurTime",0.0)
+			else
+				set_attribute(model, "NoRelHeurTime",timeLimitSP)
+			end
+			totalSolveTime += @elapsed optimize!(model)
 			if primal_status(model) != MOI.NO_SOLUTION
 				for l=keys(bcdDecomp[clblk])
 					(ii,jj)=bcdDecomp[clblk][l]
@@ -428,7 +467,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 				end
 				soln[:opt] = objective_value(model)
 				print("Optimal value | bound: ",round(objective_value(model);digits=2)," | ",round(objective_bound(model);digits=2))
-				println("    Solve time: ",round(solve_time(model);digits=1))
+				println("    Solve time: ",round(solve_time(model);digits=1),"    Total solve time: ",round(totalSolveTime;digits=1))
 				evaluateModel(fluxmodel,opts,data,soln)
 			else
 				println("Block update failed.")
@@ -437,10 +476,17 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 			if haskey(soln,:opt) && soln[:opt] < 1e-4
 				break
 			end
+			if totalSolveTime >= 7200
+				break
+			end
 		end
 		if haskey(soln,:opt) && soln[:opt] < 1e-4
 			break
 		end
+		if totalSolveTime >= 7200
+			break
+		end
+		#=
 		for l=1:L
 			println("\nBlock layer: $l")
 			unfixLayerWb(M; useLayers=[l,])
@@ -448,9 +494,9 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 				# BnB most efficient since no indicator constraints are active
 				set_attribute(model,"NoRelHeurTime",0.0)
 			else
-				set_attribute(model, "NoRelHeurTime",timeLimit)
+				set_attribute(model, "NoRelHeurTime",timeLimitSP)
 			end
-			optimize!(model)
+			totalSolveTime += @elapsed optimize!(model)
 			if primal_status(model) != MOI.NO_SOLUTION
 				WVal = Flux.trainable(fluxmodel).layers[l].weight
 				soln[:WModel][l] = Float32.(round.(value.(W[l])))
@@ -460,7 +506,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 				bVal[:] = soln[:bModel][l] 
 				soln[:opt] = objective_value(model)
 				print("Optimal value | bound: ",round(objective_value(model);digits=2)," | ",round(objective_bound(model);digits=2))
-				println("    Solve time: ",round(solve_time(model);digits=1))
+				println("    Solve time: ",round(solve_time(model);digits=1),"    Total solve time: ",round(totalSolveTime;digits=1))
 				evaluateModel(fluxmodel,opts,data,soln)
 			else
 				println("Block update failed.")
@@ -469,10 +515,20 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 			if haskey(soln,:opt) && soln[:opt] < 1e-4
 				break
 			end
+			if totalSolveTime >= 7200
+				break
+			end
 		end
 		if haskey(soln,:opt) && soln[:opt] < 1e-4
 			break
 		end
+		if totalSolveTime >= 7200
+			break
+		end
+		=#
+	end
+	if totalSolveTime >= 7200
+		println("Maximum total BCD solve time of 2 hours reached.")
 	end
 	unfixLayerWb(M)
 	set_attribute(model, "TimeLimit", 7200)
@@ -488,7 +544,11 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 		WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
 		WVal[:,:] = soln[:WBest][lIdx] 
 		bVal = Flux.trainable(fluxmodel).layers[lIdx].bias
-		bVal[:,:] = soln[:bBest][lIdx] 
+		bVal[:] = soln[:bBest][lIdx] 
+		println("Average |W[",lIdx,"]| saturation: ",
+			mean(abs.(WVal)), " with std: ",std(abs.(WVal)))
+		println("Average |b[",lIdx,"]| saturation: ",
+			mean(abs.(bVal)), " with std: ",std(abs.(bVal[lIdx])), " with maxabs: ",maximum(abs.(bVal)) )
 	end
 	println("\nFinal model evaluation:")
 	evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
@@ -624,6 +684,7 @@ end
 opts=Dict()
 opts[:nHL]=(28^2,32,)
 opts[:alg] = "BCD"
+opts[:bcdopts]=Dict(:X=>true,:fH=>true,:bH=>false)
 #opts[:alg] = "NoRel"
 opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
 opts[:nData]=100
@@ -632,6 +693,7 @@ opts[:McCormick] = true
 opts[:hingeLgap] = 12 
 opts[:timelimit] = 3600
 #opts[:WDensity] = 0.7
+opts[:polish] = true
 ttime = @elapsed M = setupMICPModel(opts)
 data = M[:data]
 if opts[:alg] == "NoRel"
@@ -642,5 +704,12 @@ end
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 printTableRow(soln[:fluxmodel],opts,data,soln)
+
+if haskey(opts,:polish) && opts[:polish]
+	ttime += @elapsed soln = polishHiddenLayerWeights(M,opts,soln)
+	soln[:ttime] = ttime
+	println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
+	printTableRow(soln[:fluxmodel],opts,data,soln)
+end
 =#
 ######End of running
