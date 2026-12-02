@@ -446,7 +446,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 	for n=1:nsteps
 		println("\n\nBCD step $n.")
 		for clblk=1:length(bcdDecomp)
-			println("\nBlock cross-layer: ",bcdDecomp[clblk])
+			println("\nBlock active indices: ",bcdDecomp[clblk])
 			unfixWbIdx(M; unfixIdx=bcdDecomp[clblk])
 			if bcdBnB[clblk]
 				set_attribute(model, "NoRelHeurTime",0.0)
@@ -486,46 +486,6 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 		if totalSolveTime >= 7200
 			break
 		end
-		#=
-		for l=1:L
-			println("\nBlock layer: $l")
-			unfixLayerWb(M; useLayers=[l,])
-			if l==L
-				# BnB most efficient since no indicator constraints are active
-				set_attribute(model,"NoRelHeurTime",0.0)
-			else
-				set_attribute(model, "NoRelHeurTime",timeLimitSP)
-			end
-			totalSolveTime += @elapsed optimize!(model)
-			if primal_status(model) != MOI.NO_SOLUTION
-				WVal = Flux.trainable(fluxmodel).layers[l].weight
-				soln[:WModel][l] = Float32.(round.(value.(W[l])))
-				WVal[:,:] = soln[:WModel][l] 
-				bVal = Flux.trainable(fluxmodel).layers[l].bias
-				soln[:bModel][l] = Float32.(round.(value.(b[l])))
-				bVal[:] = soln[:bModel][l] 
-				soln[:opt] = objective_value(model)
-				print("Optimal value | bound: ",round(objective_value(model);digits=2)," | ",round(objective_bound(model);digits=2))
-				println("    Solve time: ",round(solve_time(model);digits=1),"    Total solve time: ",round(totalSolveTime;digits=1))
-				evaluateModel(fluxmodel,opts,data,soln)
-			else
-				println("Block update failed.")
-			end
-			fixLayerWb(M; useLayers=[l,])
-			if haskey(soln,:opt) && soln[:opt] < 1e-4
-				break
-			end
-			if totalSolveTime >= 7200
-				break
-			end
-		end
-		if haskey(soln,:opt) && soln[:opt] < 1e-4
-			break
-		end
-		if totalSolveTime >= 7200
-			break
-		end
-		=#
 	end
 	if totalSolveTime >= 7200
 		println("Maximum total BCD solve time of 2 hours reached.")
