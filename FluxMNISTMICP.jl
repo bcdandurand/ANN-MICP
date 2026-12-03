@@ -166,7 +166,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >= -W[lIdx][i,j])
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >=  W[lIdx][i,j])
 		end
-		@constraint(model, WReg >= sum(sum(uu[lIdx,:W][i,j] for i=1:nL[lIdx],j=1:nL[lIdx-1]) for lIdx=1:L) -opts[:WDensity]*nE)
+		@constraint(model, WReg >= sum(sum(uu[lIdx,:W][i,j] for i=1:nL[lIdx],j=1:nL[lIdx-1]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
 	end
 	M[:bReg] = bReg = 0.0
 	for lIdx=1:L
@@ -436,7 +436,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 
 
 	fixLayerWb(M)
-	timeLimitSP = Int(60*opts[:nData]/100)
+	timeLimitSP = Int(60*round(opts[:nData]/100))
 	totalSolveTime = 0
 	set_attribute(model, "Threads", 0)
 	set_attribute(model, "TimeLimit", timeLimitSP)
@@ -458,6 +458,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 			totalSolveTime += @elapsed optimize!(model)
 			if primal_status(model) != MOI.NO_SOLUTION
 				soln[:opt] = objective_value(model)
+				soln[:optbd] = objective_bound(model)
 				if soln[:opt] < prev_opt
 					for l=keys(bcdDecomp[clblk])
 						(ii,jj)=bcdDecomp[clblk][l]
@@ -526,6 +527,9 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 			mean(abs.(bVal)), " with std: ",std(abs.(bVal)), " with maxabs: ",maximum(abs.(bVal)) )
 	end
 	println("\nFinal model evaluation:")
+	if haskey(soln,:opt) && haskey(soln,:optbd)
+		println("Optimal value | bound: ",round(soln[:opt];digits=2), " | ",round(soln[:optbd];digits=2))
+	end
 	evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
 	
 	return soln
@@ -560,7 +564,7 @@ function unfixAllAct(M; useLayers=1:(M[:L]-1))
 	end
 	return
 end
-function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=300, nThreads=0, silent=false, WReg=1.0, bReg=1.0, useLayers=1:(opts[:L]-1) )
+function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=0, silent=false, WReg=1.0, bReg=1.0, useLayers=1:(opts[:L]-1) )
 	model = M[:model]
 	nData = M[:nData]
 	eta = M[:eta]
