@@ -61,7 +61,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	end
 	M[:fluxmodel] = fluxmodel
 	permdata = haskey(opts,:permdata) ? opts[:permdata] : false
-	M[:data] = opts[:data] = data = getMNISTData(opts; rando=permdata)
+	M[:data] = data = getMNISTData(opts; rando=permdata)
 	nData = M[:nData] = opts[:nData]
 
 	nHL = opts[:nHL]
@@ -103,8 +103,8 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	M[:WMax] = opts[:WMax] = WMax = opts[:bits] > 0 ? opts[:bits] : 1
 	M[:WMin] = opts[:WMin] = WMin = -WMax
 	for lIdx=1:L
-		W[lIdx] = @variable(model, [i=1:nL[lIdx],j=1:nL[lIdx-1]])
-		b[lIdx] = @variable(model, [i=1:nL[lIdx]])
+		W[lIdx] = @variable(model, [i=1:nL[lIdx],j=1:nL[lIdx-1]], base_name="W$lIdx")
+		b[lIdx] = @variable(model, [i=1:nL[lIdx]], base_name="b$lIdx")
 		for i=1:nL[lIdx]
 			set_integer(b[lIdx][i])
 			#set_lower_bound(b[lIdx][i], WMin)
@@ -150,27 +150,42 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 
 	uu[:softmax] = @variable(model,[xi=1:nData])
 	hingeExpr[L] = @expression(model, [i=1:nL[L],xi=1:nData], gapL - act[L][i,xi]*(preact[L][i,xi] - uu[:softmax][xi]) )
-	hingeTerms[L] = @variable(model, [i=1:nL[L],xi=1:nData])
+	hingeTerms[L] = @variable(model, [i=1:nL[L],xi=1:nData], base_name="hingeTermsL")
 	for i=1:nL[L],xi=1:nData
 		set_lower_bound(hingeTerms[L][i,xi],0.0)
 	end
 	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= hingeExpr[L][i,xi])
 	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= 3*hingeExpr[L][i,xi] - 2*gapL)
 
-	M[:WReg] = WReg = 0.0
+	M[:WProx] = WProx = AffExpr(0.0)
+	if haskey(opts,:proxpt) && opts[:proxpt] > 0
+		M[:WCtr] = WCtr = Dict()
+		for lIdx=1:L
+			WCtr[lIdx] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], base_name="WCtr$lIdx") #To be fixed
+			uu[lIdx,:WCtr] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], base_name="auxWCtr$lIdx") #Aux to define prox terms
+			for i=1:nL[lIdx],j=1:nL[lIdx-1]
+				set_lower_bound(uu[lIdx,:WCtr][i,j],0.0)
+			end
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:WCtr][i,j] >=  W[lIdx][i,j] - WCtr[lIdx][i,j] ) 
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:WCtr][i,j] >= -W[lIdx][i,j] + WCtr[lIdx][i,j] ) 
+		end
+		M[:WProx] = WProx = @expression(model, sum( sum(uu[lIdx,:WCtr]) for lIdx=1:L ) )
+	end
+
+	M[:WReg] = WReg = AffExpr(0.0)
 	if haskey(opts,:WDensity)
-		M[:WReg] = WReg = @variable(model)
+		M[:WReg] = WReg = @variable(model, base_name="WReg")
 		set_lower_bound(WReg,0)
 		for lIdx=1:L
 			uu[lIdx,:W] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]])
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >= -W[lIdx][i,j])
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >=  W[lIdx][i,j])
 		end
-		@constraint(model, WReg >= sum(sum(uu[lIdx,:W][i,j] for i=1:nL[lIdx],j=1:nL[lIdx-1]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
+		@constraint(model, WReg >= sum( sum(uu[lIdx,:W]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
 	end
-	M[:bReg] = bReg = 0.0
+	M[:bReg] = bReg = AffExpr(0.0)
 	for lIdx=1:L
-		uu[lIdx,:b] = @variable(model,[i=1:nL[lIdx]])
+		uu[lIdx,:b] = @variable(model,[i=1:nL[lIdx]], base_name="auxbReg$lIdx")
 		for i=1:nL[lIdx]
 			set_lower_bound(uu[lIdx,:b][i],0)
 		end
@@ -178,8 +193,10 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 		@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= b[lIdx][i]-1)
 	end
 	M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ) )
-	
-	@objective(model,Min, (1.0/nData)*sum( hingeTerms[L][i,xi] for i=1:nL[L],xi=1:nData) + 1.0/(nData*nHO)*bReg + (1.0/nHO)*WReg)
+
+	M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nHO)*WReg + (1.0/nE)*WProx)
+	@objective(model,Min, ObjExpr)
 	return M
 end
 function fixAllWb(M)
@@ -261,7 +278,7 @@ function unfixWbIdx(M; unfixIdx=Dict())
 		end
 	end
 end
-function solveMICPModel(M,opts; soln=Dict() )
+function solveMICPAiO(M,opts; soln=Dict() )
 	model = soln[:model] = M[:model]
 	fluxmodel = soln[:fluxmodel] = M[:fluxmodel]
 	data = M[:data]
@@ -269,6 +286,7 @@ function solveMICPModel(M,opts; soln=Dict() )
 	W=M[:W]
 	b=M[:b]
 
+	println("opts: ",opts)
 	set_attribute(model, "TimeLimit", opts[:timelimit])
 	set_attribute(model, "Threads", 0)
 	if opts[:alg] == "NoRel"
@@ -406,10 +424,11 @@ function evaluateModel(fluxmodel,opts,data,soln; updateBest=true)
 		end
 	end
 end
-function solveMICPModelBCD(M,opts; soln=Dict() )
+function solveMICPBCD(M,opts; soln=Dict() )
 	model = soln[:model] = M[:model]
 	fluxmodel = soln[:fluxmodel] = M[:fluxmodel]
 	data = M[:data]
+	nL=M[:nL]
 	L=M[:L]
 	W=M[:W]
 	b=M[:b]
@@ -418,6 +437,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 	soln[:WModel],soln[:bModel]=Dict(),Dict()
 	soln[:WBest],soln[:bBest]=Dict(),Dict()
 	soln[:aaVal]=Dict()
+	println("opts: ",opts)
 	#Initialise to random ints
 	for lIdx=1:L
 		WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
@@ -428,6 +448,13 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 		soln[:bBest][lIdx] = zeros(Float32,size(bVal)...)
 		soln[:bModel][lIdx] = soln[:bBest][lIdx][:]
 		bVal[:] .= 0.f0
+	end
+	if haskey(opts,:proxpt) && opts[:proxpt] > 0
+		for lIdx=1:L
+			for i=1:nL[lIdx],j=1:nL[lIdx-1]
+				fix(M[:WCtr][lIdx][i,j],0.0;force=true)
+			end
+		end
 	end
 	# Printing state of initial model
 	evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
@@ -469,6 +496,7 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 						bVal = Flux.trainable(fluxmodel).layers[l].bias
 						soln[:bModel][l][ii] = Float32.(round.(value.(b[l])))[ii]
 						bVal[ii] = soln[:bModel][l][ii]
+
 					end
 					print("Optimal value | bound: ",round(objective_value(model);digits=2),
 						" | ",round(objective_bound(model);digits=2))
@@ -478,6 +506,14 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 					prev_opt = soln[:opt]
 				else
 					println("Block update failed to improve the optimal value.")
+				end
+				if haskey(opts,:proxpt) && opts[:proxpt] > 0
+					for l=keys(bcdDecomp[clblk])
+						(ii,jj)=bcdDecomp[clblk][l]
+						for i=ii,j=jj
+							fix(M[:WCtr][l][i,j],soln[:WModel][l][i,j];force=true)
+						end
+					end
 				end
 			else
 				println("Block update failed.")
@@ -505,6 +541,13 @@ function solveMICPModelBCD(M,opts; soln=Dict() )
 	end
 	if totalSolveTime >= 7200
 		println("Maximum total BCD solve time of 2 hours reached.")
+	end
+	if haskey(opts,:proxpt) && opts[:proxpt] > 0
+		for lIdx=1:L
+			for i=1:nL[lIdx],j=1:nL[lIdx-1]
+				unfix(M[:WCtr][lIdx][i,j])
+			end
+		end
 	end
 	unfixLayerWb(M)
 	set_attribute(model, "TimeLimit", 7200)
@@ -670,16 +713,17 @@ opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,
 opts[:nData]=100
 opts[:permdata] = true
 opts[:McCormick] = true
-opts[:hingeLgap] = 12 
+opts[:hingeLgap] = 8 
 opts[:timelimit] = 3600
 #opts[:WDensity] = 0.7
 opts[:polish] = true
+opts[:proxpt] = 1.0
 ttime = @elapsed M = setupMICPModel(opts)
 data = M[:data]
 if opts[:alg] == "NoRel"
-	ttime += @elapsed soln = solveMICPModel(M,opts)
+	ttime += @elapsed soln = solveMICPAiO(M,opts)
 elseif opts[:alg] == "BCD"
-	ttime += @elapsed soln = solveMICPModelBCD(M,opts)
+	ttime += @elapsed soln = solveMICPBCD(M,opts)
 end
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
