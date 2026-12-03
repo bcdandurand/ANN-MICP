@@ -181,7 +181,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >= -W[lIdx][i,j])
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >=  W[lIdx][i,j])
 		end
-		@constraint(model, WReg >= sum( sum(uu[lIdx,:W]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
+		@constraint(model, nE*WReg >= sum( sum(uu[lIdx,:W]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
 	end
 	M[:bReg] = bReg = AffExpr(0.0)
 	for lIdx=1:L
@@ -717,7 +717,7 @@ opts[:hingeLgap] = 8
 opts[:timelimit] = 3600
 #opts[:WDensity] = 0.7
 opts[:polish] = true
-opts[:proxpt] = 1.0
+#opts[:proxpt] = 1.0
 ttime = @elapsed M = setupMICPModel(opts)
 data = M[:data]
 if opts[:alg] == "NoRel"
