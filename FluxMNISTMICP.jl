@@ -174,14 +174,16 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 
 	M[:WReg] = WReg = AffExpr(0.0)
 	if haskey(opts,:WDensity)
-		M[:WReg] = WReg = @variable(model, base_name="WReg")
-		set_lower_bound(WReg,0)
+		#M[:WReg] = WReg = @variable(model, base_name="WReg")
+		#set_lower_bound(WReg,0)
 		for lIdx=1:L
 			uu[lIdx,:W] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]])
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >= -W[lIdx][i,j])
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >=  W[lIdx][i,j])
 		end
-		@constraint(model, nE*WReg >= sum( sum(uu[lIdx,:W]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
+		#@constraint(model, nE*WReg >= sum( sum(uu[lIdx,:W]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
+		M[:WReg] = WReg = @expression(model, sum( sum(uu[lIdx,:W]) for lIdx=1:L) )
+		
 	end
 	M[:bReg] = bReg = AffExpr(0.0)
 	for lIdx=1:L
@@ -195,7 +197,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ) )
 
 	M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
-	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nHO)*WReg + (1.0/nE)*WProx)
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nData*nE))*WReg + (1.0/nE)*WProx)
 	@objective(model,Min, ObjExpr)
 	return M
 end
@@ -468,7 +470,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 	set_attribute(model, "Threads", 0)
 	set_attribute(model, "TimeLimit", timeLimitSP)
 	set_attribute(model, "NoRelHeurTime",timeLimitSP)
-	#set_attribute(model, "SolutionLimit",100)
+	set_attribute(model, "SolutionLimit",100)
 	set_silent(model)
 	bcdDecomp,bcdBnB = crossLayerDecomp(M,opts)
 	for n=1:nsteps
@@ -486,6 +488,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 			if primal_status(model) != MOI.NO_SOLUTION
 				soln[:opt] = objective_value(model)
 				soln[:optbd] = objective_bound(model)
+				soln[:lossval] = value(M[:loss])
 				if soln[:opt] < prev_opt
 					for l=keys(bcdDecomp[clblk])
 						(ii,jj)=bcdDecomp[clblk][l]
@@ -500,6 +503,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 					end
 					print("Optimal value | bound: ",round(objective_value(model);digits=2),
 						" | ",round(objective_bound(model);digits=2))
+					print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=2))
 					println("    Solve time: ",round(solve_time(model);digits=1),
 						"    Total solve time: ",round(totalSolveTime;digits=1))
 					evaluateModel(fluxmodel,opts,data,soln)
@@ -519,7 +523,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 				println("Block update failed.")
 			end
 			fixWbIdx(M; fixIdx=bcdDecomp[clblk])
-			if haskey(soln,:opt) && soln[:opt] < 1e-4
+			if haskey(soln,:lossval) && soln[:lossval]/M[:nData] < 1e-4
 				break
 			end
 			if totalSolveTime >= 7200
@@ -527,7 +531,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 			end
 			#End of BCD subproblem
 		end
-		if haskey(soln,:opt) && soln[:opt] < 1e-4
+		if haskey(soln,:lossval) && soln[:lossval]/M[:nData] < 1e-4
 			break
 		end
 		if totalSolveTime >= 7200
@@ -552,7 +556,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 	unfixLayerWb(M)
 	set_attribute(model, "TimeLimit", 7200)
 	set_attribute(model, "NoRelHeurTime",7200)
-	#set_attribute(model, "SolutionLimit",10000)
+	set_attribute(model, "SolutionLimit",1000000)
 	act=Dict()
 	act[0]=M[:act][0]
 	for lIdx=1:(L-1)
