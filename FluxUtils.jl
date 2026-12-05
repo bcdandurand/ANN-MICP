@@ -192,8 +192,8 @@ function generateFullyConnectedModelFromState(filename, nHL; act=act, bits=0, us
 	return Chain(chain_args...)
 end
 
-function printTableRow(model,opts,data,soln)
-	print(opts[:alg],"&  ",opts[:nData])
+function printTableRow(model,opts,data,soln; rowtitle=opts[:alg])
+	print(rowtitle,"&  ",opts[:nData])
 	print("&  ")
 	for l=2:length(opts[:nHL])
 		print(opts[:nHL][l])
@@ -216,4 +216,5 @@ function printTableRow(model,opts,data,soln)
 
 	print("&  ",round(test_acc;digits=2))
 	println("\\\\")
+	flush(stdout)
 end

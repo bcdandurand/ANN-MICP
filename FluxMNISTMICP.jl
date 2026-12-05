@@ -85,11 +85,27 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 
 	M[:uu] = uu = Dict()
 	M[:act] = act = Dict()
-	act[0] = data[:train_x]
-	act[L] = 2*data[:train_y] .- 1.f0
+	M[:eFlows] = eFlows = Dict()
+
+	M[:model] = model = direct_model(Gurobi.Optimizer())
+
+	# act[0] and act[L] are to be fixed
+		#act[0] = data[:train_x]
+		#act[L] = 2*data[:train_y] .- 1.f0
+	# act[0] and act[L] could also be initialised to fixed constants,
+	#	but making them fixed variables improves solution quality for some reason
+	act[0] = @variable(model, [i=1:nL[0],xi=1:nData])
+	for i=1:nL[0],xi=1:nData
+		fix(act[0][i,xi],data[:train_x][i,xi];force=true)
+	end
+	act[L] = @variable(model, [i=1:nL[L],xi=1:nData])
+	for i=1:nL[L],xi=1:nData
+		fix(act[L][i,xi],2*data[:train_y][i,xi] - 1.0;force=true)
+	end
+	# Making act[0] and act[L] variables also allows for training batches to be changed.
+
 	M[:gapL] = gapL = opts[:hingeLgap]
 	
-	M[:model] = model = direct_model(Gurobi.Optimizer())
 	for lIdx=1:(L-1)
 		uu[lIdx,:act] = @variable(model, [i=1:nL[lIdx],xi=1:nData], Bin)
 		act[lIdx] = @expression(model, [i=1:nL[lIdx],xi=1:nData], 2*uu[lIdx,:act][i,xi] - 1)
@@ -119,26 +135,33 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 		if lIdx>1 && haskey(opts,:McCormick) && opts[:McCormick]
 			uu[lIdx,:preact] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData])
 			if true
-			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData], 
-				uu[lIdx-1,:act][j,xi] --> { uu[lIdx,:preact][i,j,xi] == W[lIdx][i,j] })
-			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData], 
-				!uu[lIdx-1,:act][j,xi] --> { uu[lIdx,:preact][i,j,xi] == 0 })
+				# McCormick formulation via indicators; seems to yield better solver performance
+				@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData], 
+					uu[lIdx-1,:act][j,xi] --> { uu[lIdx,:preact][i,j,xi] == W[lIdx][i,j] })
+				@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData], 
+					!uu[lIdx-1,:act][j,xi] --> { uu[lIdx,:preact][i,j,xi] == 0 })
 			else
-			uu[lIdx,:preact] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData])
-			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
-				uu[lIdx,:preact][i,j,xi] >=  WMin*uu[lIdx-1,:act][j,xi])
-			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
-				uu[lIdx,:preact][i,j,xi] >=  WMax*uu[lIdx-1,:act][j,xi] + W[lIdx][i,j] - WMax)
-			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
-				uu[lIdx,:preact][i,j,xi] <=  WMax*uu[lIdx-1,:act][j,xi]) 
-			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
-				uu[lIdx,:preact][i,j,xi] <=  WMin*uu[lIdx-1,:act][j,xi] + W[lIdx][i,j] - WMin)
+				#Direct McCormick formulation
+				uu[lIdx,:preact] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData])
+				@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
+					uu[lIdx,:preact][i,j,xi] >=  WMin*uu[lIdx-1,:act][j,xi])
+				@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
+					uu[lIdx,:preact][i,j,xi] >=  WMax*uu[lIdx-1,:act][j,xi] + W[lIdx][i,j] - WMax)
+				@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
+					uu[lIdx,:preact][i,j,xi] <=  WMax*uu[lIdx-1,:act][j,xi]) 
+				@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData],
+					uu[lIdx,:preact][i,j,xi] <=  WMin*uu[lIdx-1,:act][j,xi] + W[lIdx][i,j] - WMin)
 			end
 			preact[lIdx] = @expression(model, [i=1:nL[lIdx], xi=1:nData], 
 				sum( -W[lIdx][i,j] + 2*uu[lIdx,:preact][i,j,xi] for j=1:nL[lIdx-1] ) + b[lIdx][i] )
 		else
+			# eFlows is not necessary in terms of modelling correctness, 
+				# but its use improves the solution quality for some reason.
+			eFlows[lIdx] = @variable(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData])
+			@constraint(model, [i=1:nL[lIdx],j=1:nL[lIdx-1],xi=1:nData], eFlows[lIdx][i,j,xi] == W[lIdx][i,j]*act[lIdx-1][j,xi])
 			preact[lIdx] = @expression(model, [i=1:nL[lIdx], xi=1:nData], 
-				sum( W[lIdx][i,j]*act[lIdx-1][j,xi] for j=1:nL[lIdx-1] ) + b[lIdx][i] )
+				sum( eFlows[lIdx][i,j,xi] for j=1:nL[lIdx-1] ) + b[lIdx][i] )
+				#sum( W[lIdx][i,j]*act[lIdx-1][j,xi] for j=1:nL[lIdx-1] ) + b[lIdx][i] )
 		end
 	end
 	for lIdx=1:(L-1)
@@ -174,15 +197,15 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 
 	M[:WReg] = WReg = AffExpr(0.0)
 	if haskey(opts,:WDensity)
-		#M[:WReg] = WReg = @variable(model, base_name="WReg")
-		#set_lower_bound(WReg,0)
+		M[:WReg] = WReg = @variable(model, base_name="WReg")
+		set_lower_bound(WReg,0)
 		for lIdx=1:L
 			uu[lIdx,:W] = @variable(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]])
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >= -W[lIdx][i,j])
 			@constraint(model,[i=1:nL[lIdx],j=1:nL[lIdx-1]], uu[lIdx,:W][i,j] >=  W[lIdx][i,j])
 		end
-		#@constraint(model, nE*WReg >= sum( sum(uu[lIdx,:W]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
-		M[:WReg] = WReg = @expression(model, sum( sum(uu[lIdx,:W]) for lIdx=1:L) )
+		@constraint(model, WReg >= sum( sum(uu[lIdx,:W]) for lIdx=1:L) - round(opts[:WDensity]*nE) )
+		#M[:WReg] = WReg = @expression(model, sum( sum(uu[lIdx,:W]) for lIdx=1:L) )
 		
 	end
 	M[:bReg] = bReg = AffExpr(0.0)
@@ -197,7 +220,9 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ) )
 
 	M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
-	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nData*nE))*WReg + (1.0/nE)*WProx)
+	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nData*nE))*WReg + (1.0/nE)*WProx)
+	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nHO))*WReg + (1.0/nE)*WProx)
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx)
 	@objective(model,Min, ObjExpr)
 	return M
 end
@@ -306,8 +331,8 @@ function solveMICPAiO(M,opts; soln=Dict() )
 		soln[:aaVal]=Dict()
 		soln[:actVal]=Dict()
 		soln[:preact]=Dict()
-		soln[:actVal][0] = M[:act][0]
-		soln[:actVal][L] = M[:act][L]
+		soln[:actVal][0] = value.(M[:act][0])
+		soln[:actVal][L] = value.(M[:act][L])
 		for lIdx=1:L
 			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
 			soln[:WModel][lIdx] = Float32.(round.(value.(W[lIdx])))
@@ -425,6 +450,7 @@ function evaluateModel(fluxmodel,opts,data,soln; updateBest=true)
 			soln[:bBest][l][:] = soln[:bModel][l][:]
 		end
 	end
+	flush(stdout)
 end
 function solveMICPBCD(M,opts; soln=Dict() )
 	model = soln[:model] = M[:model]
@@ -558,7 +584,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 	set_attribute(model, "NoRelHeurTime",7200)
 	set_attribute(model, "SolutionLimit",1000000)
 	act=Dict()
-	act[0]=M[:act][0]
+	act[0]=value.(M[:act][0])
 	for lIdx=1:(L-1)
 		soln[:aaVal][lIdx] = (soln[:WModel][lIdx]*act[lIdx-1] .+ soln[:bModel][lIdx] .>= 0)
 		act[lIdx] = 2*soln[:aaVal][lIdx] .- 1
@@ -737,7 +763,7 @@ if haskey(opts,:polish) && opts[:polish]
 	ttime += @elapsed soln = polishHiddenLayerWeights(M,opts,soln)
 	soln[:ttime] = ttime
 	println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
-	printTableRow(soln[:fluxmodel],opts,data,soln)
+	printTableRow(soln[:fluxmodel],opts,data,soln; rowtitle=opts[:alg]*"+")
 end
 =#
 ######End of running
