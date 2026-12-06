@@ -649,6 +649,7 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=
 
 	nL = M[:nL]
 	nHO = M[:nHO]
+	nE = M[:nE]
 
 	W,b,preact,act=M[:W],M[:b],M[:preact],M[:act]
 	WAbs,bAbs=Dict(),Dict()
@@ -685,7 +686,7 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=
 			#@constraint(model,[i=1:nL[lIdx],xi=1:nData], 2*maxGaps[lIdx][i] >= -hingeExpr[lIdx][i,xi] - 1)
 		end
 	end
-	@objective(model,Min, sum( sum( maxGaps[lIdx][i] for i=1:nL[lIdx]) for lIdx=useLayers) + 1.0/(nData*nHO)*bReg + (1.0/nHO)*WReg)
+	@objective(model,Min, sum( sum( maxGaps[lIdx][i] for i=1:nL[lIdx]) for lIdx=useLayers) + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg)
 	
 	set_attribute(model, "TimeLimit", timeLim)
 	set_attribute(model, "Threads", nThreads)
@@ -719,9 +720,7 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=
 			println("Average |b[",lIdx,"]| saturation: ",
 				mean(abs.(bVal[lIdx])), " with std: ",std(abs.(bVal[lIdx])), " with maxabs: ",maximum(abs.(bVal[lIdx])) )
 		end
-		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
-		soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
-		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
+		evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
 		println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
 	else
 		println("No update of weights and biases.")
