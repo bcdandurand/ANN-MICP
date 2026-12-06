@@ -74,6 +74,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	opts[:nL] = M[:nL] = nL
 
 	M[:nHO] = nHO = sum(nL[l] for l=1:L)
+	M[:nH] = nH = sum(nL[l] for l=1:(L-1))
 	M[:nE] = nE = sum( nL[l]*nL[l-1] for l=1:L)
 
 	eta = Dict()
@@ -114,7 +115,6 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	WAbs,bAbs=Dict(),Dict()
 	hingeExpr,hingeTerms=Dict(),Dict()
 	M[:hingeExpr] = hingeExpr
-	maxGaps=Dict()
 	WRegTerms,bRegTerms=Dict(),Dict()
 	M[:WMax] = opts[:WMax] = WMax = opts[:bits] > 0 ? opts[:bits] : 1
 	M[:WMin] = opts[:WMin] = WMin = -WMax
@@ -171,6 +171,22 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 			!uu[lIdx,:act][i,xi] --> {preact[lIdx][i,xi] <= -eta[lIdx,-1]} )
 	end
 
+
+	maxGaps=Dict()
+	M[:lossH] = lossH = AffExpr(0.0)
+	if haskey(opts,:gapH) && opts[:gapH] > 0
+		for lIdx=1:(L-1)
+			hingeExpr[lIdx] = @expression(model, [i=1:nL[lIdx],xi=1:nData], opts[:gapH] - act[lIdx][i,xi]*preact[lIdx][i,xi] )
+			maxGaps[lIdx] = @variable(model, [i=1:nL[lIdx]])
+			for i=1:nL[lIdx]
+				set_lower_bound(maxGaps[lIdx][i],0.0)
+			end
+			@constraint(model,[i=1:nL[lIdx],xi=1:nData], maxGaps[lIdx][i] >= hingeExpr[lIdx][i,xi])
+		end
+		M[:lossH] = lossH = @expression(model, sum( sum(maxGaps[lIdx]) for lIdx=1:(L-1)))
+	end
+
+
 	uu[:softmax] = @variable(model,[xi=1:nData])
 	hingeExpr[L] = @expression(model, [i=1:nL[L],xi=1:nData], gapL - act[L][i,xi]*(preact[L][i,xi] - uu[:softmax][xi]) )
 	hingeTerms[L] = @variable(model, [i=1:nL[L],xi=1:nData], base_name="hingeTermsL")
@@ -222,7 +238,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
 	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nData*nE))*WReg + (1.0/nE)*WProx)
 	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nHO))*WReg + (1.0/nE)*WProx)
-	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx)
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + (1.0/nH)*lossH
 	@objective(model,Min, ObjExpr)
 	return M
 end
@@ -747,6 +763,7 @@ opts[:timelimit] = 3600
 #opts[:WDensity] = 0.7
 opts[:polish] = true
 #opts[:proxpt] = 1.0
+opts[:gapH] = 4.0
 ttime = @elapsed M = setupMICPModel(opts)
 data = M[:data]
 if opts[:alg] == "NoRel"
