@@ -238,7 +238,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
 	M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
 	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nData*nE))*WReg + (1.0/nE)*WProx)
 	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nHO))*WReg + (1.0/nE)*WProx)
-	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + (1.0/nH)*lossH
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + (0.01/nH)*lossH
 	@objective(model,Min, ObjExpr)
 	return M
 end
@@ -751,17 +751,21 @@ end
 #=
 opts=Dict()
 opts[:nHL]=(28^2,32,)
-opts[:alg] = "BCD"
+opts[:alg] = "NoRel"
+#opts[:alg] = "BCD"
 opts[:bcdopts]=Dict(:X=>true,:fH=>true,:bH=>false)
-#opts[:alg] = "NoRel"
 opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
 opts[:nData]=100
 opts[:permdata] = true
-opts[:McCormick] = true
-opts[:hingeLgap] = 8 
+if opts[:alg] == "BCD"
+	opts[:McCormick] = false
+else
+	opts[:McCormick] = true
+end
+opts[:hingeLgap] = 12 
 opts[:timelimit] = 3600
 #opts[:WDensity] = 0.7
-opts[:polish] = true
+#opts[:polish] = true
 #opts[:proxpt] = 1.0
 opts[:gapH] = 4.0
 ttime = @elapsed M = setupMICPModel(opts)
