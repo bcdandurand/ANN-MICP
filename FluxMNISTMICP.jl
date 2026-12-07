@@ -357,9 +357,11 @@ function solveMICPAiO(M,opts; soln=Dict() )
 			soln[:bModel][lIdx] = Float32.(round.(value.(b[lIdx])))
 			bVal[:] = soln[:bModel][lIdx][:]
 		end
-		fixLayerWb(M; useLayers=[1,])
+		fixLayerWb(M; useLayers=1:(L-1))
+		set_attribute(model,"TimeLimit",60)
 		optimize!(model)
 		for lIdx=1:L
+			soln[:lossval] = value(M[:loss])
 			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
 			soln[:WModel][lIdx] = Float32.(round.(value.(W[lIdx])))
 			WVal[:,:] = soln[:WModel][lIdx][:,:]
@@ -380,19 +382,16 @@ function solveMICPAiO(M,opts; soln=Dict() )
 			println("Average |b[",lIdx,"]| saturation: ",
 				mean(abs.(bVal)), " with std: ",std(abs.(bVal)), " with maxabs: ",maximum(abs.(bVal)) )
 		end
-		println("Optimal value: ",objective_value(model))
-		println("Optimal bound: ",objective_bound(model))
-		println("Solve time: ",solve_time(model))
-		unfixLayerWb(M; useLayers=[1,])
-		soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
-		soln[:q_trainfull_acc1],soln[:q_trainfull_acc2],soln[:q_lossfull] = simple_accuracy(fluxmodel,data[:train_x_full],data[:train_y_full],opts[:useSoftmax],opts[:loss_fnc])
-		soln[:q_test_acc1],soln[:q_test_acc2],_ = simple_accuracy(fluxmodel,data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
-		println("Full training accuracy (weak/strong) + ce_loss:   ",soln[:q_trainfull_acc1]," ",soln[:q_trainfull_acc2], " + ", soln[:q_lossfull])
-		println("Training accuracy (weak/strong) + ce_loss:   ",soln[:q_train_acc1]," ",soln[:q_train_acc2]," + ",soln[:q_loss])
-		println("Testing accuracy (weak/strong):   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
+		print("Optimal value | bound: ",round(objective_value(model);digits=2),
+			" | ",round(objective_bound(model);digits=2))
+		print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=2))
+		println("    Solve time: ",round(solve_time(model);digits=1))
+		evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
+		unfixLayerWb(M; useLayers=1:(L-1))
 	else
 		println("No solution found.")
 	end
+	set_attribute(model, "TimeLimit", 7200)
 	return soln
 end
 function crossLayerDecomp(M,opts)
@@ -466,7 +465,6 @@ function evaluateModel(fluxmodel,opts,data,soln; updateBest=true)
 			soln[:bBest][l][:] = soln[:bModel][l][:]
 		end
 	end
-	flush(stdout)
 end
 function solveMICPBCD(M,opts; soln=Dict() )
 	model = soln[:model] = M[:model]
