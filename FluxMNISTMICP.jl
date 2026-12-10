@@ -360,6 +360,7 @@ function solveMICPAiO(M,opts; soln=Dict() )
 		fixLayerWb(M; useLayers=1:(L-1))
 		set_attribute(model,"TimeLimit",60)
 		optimize!(model)
+		WDensity,bDensity=0.0,0.0
 		for lIdx=1:L
 			soln[:lossval] = value(M[:loss])
 			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
@@ -374,14 +375,17 @@ function solveMICPAiO(M,opts; soln=Dict() )
 			end
 			soln[:preact][lIdx] = value.(M[:preact][lIdx])
 			
-
-			#println("Average     W[",l,"]           : ",mean(W[l]), " with std: ",std(W[l]))
-			#println("Average     b[",l,"]           : ",mean(b[l]), " with std: ",std(b[l]))
 			println("Average |W[",lIdx,"]| saturation: ",
 				mean(abs.(WVal)), " with std: ",std(abs.(WVal)))
 			println("Average |b[",lIdx,"]| saturation: ",
 				mean(abs.(bVal)), " with std: ",std(abs.(bVal)), " with maxabs: ",maximum(abs.(bVal)) )
+		
+			WDensity += sum(abs.(WVal))
+			bDensity += sum(abs.(bVal))
 		end
+		WDensity /= M[:nE]
+		bDensity /= M[:nHO]
+		println("|W| average ",round(100*WDensity;digits=2), "    |b| average ", round(100*bDensity;digits=2) )
 		print("Optimal value | bound: ",round(objective_value(model);digits=2),
 			" | ",round(objective_bound(model);digits=2))
 		print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=2))
@@ -603,6 +607,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 		soln[:aaVal][lIdx] = (soln[:WModel][lIdx]*act[lIdx-1] .+ soln[:bModel][lIdx] .>= 0)
 		act[lIdx] = 2*soln[:aaVal][lIdx] .- 1
 	end
+	WDensity,bDensity=0.0,0.0
 	for lIdx=1:L
 		WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
 		WVal[:,:] = soln[:WBest][lIdx] 
@@ -612,7 +617,12 @@ function solveMICPBCD(M,opts; soln=Dict() )
 			mean(abs.(WVal)), " with std: ",std(abs.(WVal)))
 		println("Average |b[",lIdx,"]| saturation: ",
 			mean(abs.(bVal)), " with std: ",std(abs.(bVal)), " with maxabs: ",maximum(abs.(bVal)) )
+		WDensity += sum(abs.(WVal))
+		bDensity += sum(abs.(bVal))
 	end
+	WDensity /= M[:nE]
+	bDensity /= M[:nHO]
+	println("|W| average ",round(100*WDensity;digits=2), "    |b| average ", round(100*bDensity;digits=2) )
 	println("\nFinal model evaluation:")
 	if haskey(soln,:opt) && haskey(soln,:optbd)
 		println("Optimal value | bound: ",round(soln[:opt];digits=2), " | ",round(soln[:optbd];digits=2))
