@@ -78,15 +78,27 @@ function setupSGDSTEModel(opts=Dict(); model=nothing)
 	if model==nothing
 		model = generateFullyConnectedModel(opts[:nHL]; act=opts[:act], bits=opts[:bits], useSoftmax=opts[:useSoftmax])
 	end
+	nHL = opts[:nHL]
+	M[:L] = opts[:L] = L = length(nHL)
+	nL = Dict()
+	for l=0:(L-1)
+		nL[l] = nHL[l+1]
+	end
+	nL[L] = 10
+	opts[:nL] = M[:nL] = nL
+
+	M[:nHO] = nHO = sum(nL[l] for l=1:L)
+	M[:nH] = nH = sum(nL[l] for l=1:(L-1))
+	M[:nE] = nE = sum( nL[l]*nL[l-1] for l=1:L)
 	
 	#p1 = model(rand(Float32, 28^2))  # run model on random data shaped like an image
 	#@show sum(p1) ≈1;
 	#p3 = model(rand(Float32, 28^2, 3))  # ...or on a batch of 3 fake, random "images"
 	#@show sum(p3; dims=1);  # all approx 1. Last dim is batch dim.
 	permdata = haskey(opts,:permdata) ? opts[:permdata] : false
-	data = getMNISTData(opts; rando=permdata)
+	M[:data] = data = getMNISTData(opts; rando=permdata)
 
-	soln = trainSGDSTE(model, data, opts)
+	soln = trainSGDSTE(model, data, opts; M=M)
 	
 	fluxmodel = soln[:fluxmodel] = generateFullyConnectedModelFromState(opts[:filename], opts[:nHL]; act=opts[:q_act], bits=opts[:bits], useSoftmax=opts[:useSoftmax])
 	soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
@@ -97,6 +109,7 @@ function setupSGDSTEModel(opts=Dict(); model=nothing)
 	println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
 
 	W,b = Dict(),Dict()
+	absW,absb,nE,nHO = 0.f0,0.f0,0,0
 	for l=1:length(opts[:nHL])
 		W[l] = soln[:fluxmodel].layers[l].weight
 		b[l] = soln[:fluxmodel].layers[l].bias
@@ -104,7 +117,14 @@ function setupSGDSTEModel(opts=Dict(); model=nothing)
 		#println("Average     b[",l,"]           : ",mean(b[l]), " with std: ",std(b[l]))
 		println("Average |W[",l,"]| saturation: ",mean(abs.(W[l])), " with std: ",std(abs.(W[l])))
 		println("Average |b[",l,"]| saturation: ",mean(abs.(b[l])), " with std: ",std(abs.(b[l])), " with maxabs: ",maximum(abs.(b[l])) )
+		absW += sum(abs.(W[l]))
+		absb += sum(abs.(b[l]))
+		nE += length(W[l])
+		nHO += length(b[l])
 	end
+	println("Average |W| saturation: ",absW/nE,".")
+	println("Average |b| saturation: ", absb/nHO,".")
+
 	
 	#filename2 = fname*"q.jld2"
 	JLD2.jldsave(opts[:filename]; model_state = Flux.state(soln[:fluxmodel])) # |> cpu)
@@ -112,11 +132,12 @@ function setupSGDSTEModel(opts=Dict(); model=nothing)
 end
 
 #The following fields of opts are used: :batchsize, :loss_fnc, :useSoftmax, :filename, :useWReg, :nEpochs,
-function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
+function trainSGDSTE(model, data, opts; soln=Dict(), M=Dict(), preferAcc=true)
 	# Make a dataloader using the desired batchsize:
 	#train_loader = simple_loader(train_data; batchsize = opts[:batchsize])
 	train_loader = Flux.DataLoader((data[:train_x],data[:train_y]); batchsize = opts[:batchsize], shuffle=true)
 	loss_fnc = opts[:loss_fnc]
+
 
 	if preferAcc
 		train_acc1,train_acc,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],loss_fnc)
@@ -217,15 +238,39 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 				if haskey(opts,:useWNormL2) && opts[:useWNormL2] > 0
 					for l=1:length(opts[:nHL])
 						W = Flux.trainable(model).layers[l].weight
-						b = Flux.trainable(model).layers[l].bias
 						gs[1].layers[l].weight[:,:] += opts[:useWNormL2]*W[:,:]
 					end
 				end
 				if haskey(opts,:useWNormL1) && opts[:useWNormL1] > 0
 					for l=1:length(opts[:nHL])
 						W = Flux.trainable(model).layers[l].weight
-						b = Flux.trainable(model).layers[l].bias
 						gs[1].layers[l].weight[:,:] += opts[:useWNormL1]*sign.(W[:,:])
+					end
+				end
+				if haskey(opts,:WDensity) && opts[:WDensity] >= 0 && opts[:WDensity] < 1
+					nNZW = 0
+					nE = 0
+					for l=1:length(opts[:nHL])
+						W = Flux.trainable(model).layers[l].weight
+						nNZW += sum(abs.(W))
+						nE += length(W)
+					end
+					if nNZW > opts[:WDensity]*nE
+						for l=1:length(opts[:nHL])
+							W = Flux.trainable(model).layers[l].weight
+							gs[1].layers[l].weight[:,:] += (1.f0/nE)*sign.(W[:,:])
+						end
+					end
+				end
+				if haskey(opts,:WDensityLayer) 
+					for l=1:length(opts[:nHL])
+						W = Flux.trainable(model).layers[l].weight
+						nNZW = sum(abs.(W))
+						nE = length(W)
+						if nNZW > opts[:WDensityLayer][l]*nE
+							W = Flux.trainable(model).layers[l].weight
+							gs[1].layers[l].weight[:,:] += (1.f0/nE)*sign.(W[:,:])
+						end
 					end
 				end
 				# Update the model parameters (and the Adam momenta):
@@ -395,33 +440,37 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 end
 
 # Setup running options
+#=
 opts=Dict()
 opts[:nHL]=(28^2,32,)
 opts[:alg] = "SGD+STE"
 opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
 
-	opts[:nEpochs]=100
-	opts[:tanhp]=0
-	opts[:gem]=0
-	opts[:nData]=60000
-	opts[:batchsize] = 100
-	opts[:permdata] = opts[:nData] < 60000 ? true : false
-	opts[:useProx] = 0
-	#alpha = sum( (opts[:nHL][i-1]+1)*opts[:nHL][i] for i=2:length(opts[:nHL])) + (opts[:nHL][length(opts[:nHL])]+1)*10
-	#opts[:useLatent] = true
-	opts[:nGD] = 1
-	#opts[:printsubits] = true
-	opts[:SGD] = :Adam
-	opts[:SGDParams] = []
-	#opts[:WbInt] = 0
-	#opts[:bZero] = true
-	#opts[:useSoftmax] = false
-	#opts[:useHingeLoss] = true
-	#opts[:balW] = true
-	#opts[:useWNormL2] = 1.f-5
-	#opts[:useWNormL1] = 1.f-5
-	ttime = @elapsed data,soln = setupSGDSTEModel(opts)
+opts[:nEpochs]=100
+opts[:tanhp]=0
+opts[:gem]=0
+opts[:nData]=60000
+opts[:batchsize] = 100
+opts[:permdata] = opts[:nData] < 60000 ? true : false
+opts[:useProx] = 0
+#alpha = sum( (opts[:nHL][i-1]+1)*opts[:nHL][i] for i=2:length(opts[:nHL])) + (opts[:nHL][length(opts[:nHL])]+1)*10
+#opts[:useLatent] = true
+opts[:nGD] = 1
+#opts[:printsubits] = true
+opts[:SGD] = :Adam
+opts[:SGDParams] = []
+#opts[:WbInt] = 0
+#opts[:bZero] = true
+#opts[:useSoftmax] = false
+#opts[:useHingeLoss] = true
+#opts[:balW] = true
+#opts[:useWNormL2] = 1.f-5
+#opts[:useWNormL1] = 1.f-5
+#opts[:WDensity] = 0.2
+#opts[:WDensityLayer] = [0.3,0.5]
+ttime = @elapsed data,soln = setupSGDSTEModel(opts)
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 printTableRow(soln[:fluxmodel],opts,data,soln)
+=#
 ######End of running
