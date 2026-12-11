@@ -79,26 +79,26 @@ function setupSGDSTEModel(opts=Dict(); model=nothing)
 		model = generateFullyConnectedModel(opts[:nHL]; act=opts[:act], bits=opts[:bits], useSoftmax=opts[:useSoftmax])
 	end
 	nHL = opts[:nHL]
-	M[:L] = opts[:L] = L = length(nHL)
+	opts[:L] = L = length(nHL)
 	nL = Dict()
 	for l=0:(L-1)
 		nL[l] = nHL[l+1]
 	end
 	nL[L] = 10
-	opts[:nL] = M[:nL] = nL
+	opts[:nL] = nL
 
-	M[:nHO] = nHO = sum(nL[l] for l=1:L)
-	M[:nH] = nH = sum(nL[l] for l=1:(L-1))
-	M[:nE] = nE = sum( nL[l]*nL[l-1] for l=1:L)
+	nHO = sum(nL[l] for l=1:L)
+	nH = sum(nL[l] for l=1:(L-1))
+	nE = sum( nL[l]*nL[l-1] for l=1:L)
 	
 	#p1 = model(rand(Float32, 28^2))  # run model on random data shaped like an image
 	#@show sum(p1) ≈1;
 	#p3 = model(rand(Float32, 28^2, 3))  # ...or on a batch of 3 fake, random "images"
 	#@show sum(p3; dims=1);  # all approx 1. Last dim is batch dim.
 	permdata = haskey(opts,:permdata) ? opts[:permdata] : false
-	M[:data] = data = getMNISTData(opts; rando=permdata)
+	data = getMNISTData(opts; rando=permdata)
 
-	soln = trainSGDSTE(model, data, opts; M=M)
+	soln = trainSGDSTE(model, data, opts)
 	
 	fluxmodel = soln[:fluxmodel] = generateFullyConnectedModelFromState(opts[:filename], opts[:nHL]; act=opts[:q_act], bits=opts[:bits], useSoftmax=opts[:useSoftmax])
 	soln[:q_train_acc1],soln[:q_train_acc2],soln[:q_loss] = simple_accuracy(fluxmodel,data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
@@ -132,7 +132,7 @@ function setupSGDSTEModel(opts=Dict(); model=nothing)
 end
 
 #The following fields of opts are used: :batchsize, :loss_fnc, :useSoftmax, :filename, :useWReg, :nEpochs,
-function trainSGDSTE(model, data, opts; soln=Dict(), M=Dict(), preferAcc=true)
+function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 	# Make a dataloader using the desired batchsize:
 	#train_loader = simple_loader(train_data; batchsize = opts[:batchsize])
 	train_loader = Flux.DataLoader((data[:train_x],data[:train_y]); batchsize = opts[:batchsize], shuffle=true)

@@ -16,9 +16,9 @@ function ChainRulesCore.rrule(::signactste, x)
     y = signact_q.(x)
     
     function signact_pullback(Δy)
-		dsign = Float32.(abs.(x) .<= 1)
+	dsign = Float32.(abs.(x) .<= 1)
         #dsign = (abs.(x) .<= 4)*0.25f0
-        #dsign = (abs.(x) .<= 8)*0.125f0
+        ##dsign = (abs.(x) .<= 8)*0.125f0
         # Chain rule: incoming gradient * derivative of tanh
         return NoTangent(), Δy .* dsign
     end
