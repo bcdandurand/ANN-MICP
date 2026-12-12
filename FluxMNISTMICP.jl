@@ -54,14 +54,17 @@ function setOptDefaultsMICP(opts=Dict())
 end
 
 using JuMP, Gurobi 
-function setupMICPModel(opts=Dict(); fluxmodel=nothing, M=Dict())
+function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	setOptDefaultsMICP(opts)
 	if fluxmodel==nothing
 		fluxmodel = generateFullyConnectedModel(opts[:nHL]; act=opts[:q_act], bits=0, useSoftmax=opts[:useSoftmax])
 	end
 	M[:fluxmodel] = fluxmodel
-	permdata = haskey(opts,:permdata) ? opts[:permdata] : false
-	M[:data] = data = getMNISTData(opts; rando=permdata)
+	if data==nothing
+		permdata = haskey(opts,:permdata) ? opts[:permdata] : false
+		data = getMNISTData(opts; rando=permdata)
+	end
+	M[:data] = data
 	nData = M[:nData] = opts[:nData]
 
 	nHL = opts[:nHL]
