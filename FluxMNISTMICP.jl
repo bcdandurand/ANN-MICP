@@ -664,21 +664,43 @@ function unfixAllAct(M; useLayers=1:(M[:L]-1))
 	end
 	return
 end
-function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=0, silent=false, WReg=1.0, bReg=1.0, useLayers=1:(opts[:L]-1) )
+function polishHiddenLayerWeights(opts,soln; 
+	M=nothing, data=nothing, gapN=4.0, timeLim=1800, nThreads=0, silent=false, 
+	WReg=1.0, bReg=1.0, useLayers=1:(opts[:L]-1), checkAct=false )
+
+	if M==nothing
+		soln[:aaVal],soln[:WModel],soln[:bModel]=Dict(),Dict(),Dict()
+		setOptDefaultsMICP(opts)
+		fluxmodel=nothing
+		if haskey(soln,:fluxmodel)
+			fluxmodel=soln[:fluxmodel]
+		end
+		M = setupMICPModel(opts; fluxmodel=fluxmodel, data=data)
+	end
+	act=Dict()
+	act[0] = data[:train_x]
+	for l=1:length(opts[:nHL])
+		WFlux = soln[:WModel][l] = soln[:fluxmodel].layers[l].weight
+		bFlux = soln[:bModel][l] = soln[:fluxmodel].layers[l].bias
+		if l < length(opts[:nHL])
+			soln[:aaVal][l] = (WFlux*act[l-1] .+ bFlux .>= 0)
+			act[l] = 2*soln[:aaVal][l] .- 1
+		end
+	end
+
 	model = M[:model]
 	nData = M[:nData]
 	eta = M[:eta]
 	lOut = L = M[:L]
 	data = M[:data]
 	gapO = M[:gapL]
-	aaVal = soln[:aaVal]
 	fluxmodel = M[:fluxmodel]
 
 	nL = M[:nL]
 	nHO = M[:nHO]
 	nE = M[:nE]
 
-	W,b,preact,act=M[:W],M[:b],M[:preact],M[:act]
+	W,b=M[:W],M[:b]
 	WAbs,bAbs=Dict(),Dict()
 	hingeExpr=M[:hingeExpr]
 	maxGaps=Dict()
@@ -692,7 +714,8 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=
 
 	for lIdx=useLayers
 		if lIdx < lOut
-			hingeExpr[lIdx] = @expression(model, [i=1:nL[lIdx],xi=1:nData], gapN - act[lIdx][i,xi]*preact[lIdx][i,xi] )
+			hingeExpr[lIdx] = @expression(model, [i=1:nL[lIdx],xi=1:nData], 
+				gapN - M[:act][lIdx][i,xi]*M[:preact][lIdx][i,xi] )
 			if gapN > 0
 				maxGaps[lIdx] = @variable(model, [i=1:nL[lIdx]])
 				for i=1:nL[lIdx]
@@ -709,8 +732,8 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=
 		end
 
 		if lIdx == lOut || gapN > 0
-			@constraint(model,[i=1:nL[lIdx],xi=1:nData], length(maxGaps[lIdx])*maxGaps[lIdx][i] >= hingeExpr[lIdx][i,xi])
-			#@constraint(model,[i=1:nL[lIdx],xi=1:nData], 2*maxGaps[lIdx][i] >= -hingeExpr[lIdx][i,xi] - 1)
+			@constraint(model,[i=1:nL[lIdx],xi=1:nData], 
+				length(maxGaps[lIdx])*maxGaps[lIdx][i] >= hingeExpr[lIdx][i,xi])
 		end
 	end
 	@objective(model,Min, sum( sum( maxGaps[lIdx][i] for i=1:nL[lIdx]) for lIdx=useLayers) + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg)
@@ -735,7 +758,6 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=
 		println("Optimal value: ",objective_value(model))
 		println("Optimal bound: ",objective_bound(model))
 		println("Solve time: ",solve_time(model))
-		#loadMNIST_Soln(ann, ""; soln=ann.params, W=WVal,b=bVal)
 
 		for lIdx=useLayers
 			WFlux = Flux.trainable(fluxmodel).layers[lIdx].weight
@@ -749,6 +771,17 @@ function polishHiddenLayerWeights(M,opts,soln; gapN=4.0, timeLim=1800, nThreads=
 		end
 		evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
 		println("Best accuracy with quantised activation:   ",soln[:q_test_acc1]," ",soln[:q_test_acc2])
+		if checkAct
+			act2=Dict()
+			act2[0] = act[0]
+			for l=1:(length(opts[:nHL])-1)
+				WFlux = soln[:fluxmodel].layers[l].weight
+				bFlux = soln[:fluxmodel].layers[l].bias
+				u = (WFlux*act2[l-1] .+ bFlux .>= 0)
+				act2[l] = 2*u .- 1
+				println("act[$l] discr: ",sum(abs.(act[l]-act2[l])))
+			end
+		end
 	else
 		println("No update of weights and biases.")
 	end
@@ -791,7 +824,7 @@ println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 printTableRow(soln[:fluxmodel],opts,data,soln)
 
 if haskey(opts,:polish) && opts[:polish]
-	ttime += @elapsed soln = polishHiddenLayerWeights(M,opts,soln)
+	ttime += @elapsed soln = polishHiddenLayerWeights(opts,soln; M=M)
 	soln[:ttime] = ttime
 	println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 	printTableRow(soln[:fluxmodel],opts,data,soln; rowtitle=opts[:alg]*"+")

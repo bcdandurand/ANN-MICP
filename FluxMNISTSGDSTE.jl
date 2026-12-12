@@ -446,10 +446,10 @@ opts[:nHL]=(28^2,32,)
 opts[:alg] = "SGD+STE"
 opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
 
-opts[:nEpochs]=100
+opts[:nEpochs]=3000
 opts[:tanhp]=0
 opts[:gem]=0
-opts[:nData]=60000
+opts[:nData]=100
 opts[:batchsize] = 100
 opts[:permdata] = opts[:nData] < 60000 ? true : false
 opts[:useProx] = 0
@@ -472,5 +472,14 @@ ttime = @elapsed data,soln = setupSGDSTEModel(opts)
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 printTableRow(soln[:fluxmodel],opts,data,soln)
+
+opts[:polish] = true
+if haskey(opts,:polish) && opts[:polish]
+	include("FluxMNISTMICP.jl")
+	ttime += @elapsed soln = polishHiddenLayerWeights(opts,soln; data=data, timeLim=300, checkAct=true)
+	soln[:ttime] = ttime
+	println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
+	printTableRow(soln[:fluxmodel],opts,data,soln; rowtitle=opts[:alg]*"+")
+end
 =#
 ######End of running
