@@ -273,6 +273,58 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 						end
 					end
 				end
+				#if haskey(opts,:gapH) && epoch/opts[:nEpochs] > 0.9
+				if haskey(opts,:gapH)
+					L=length(opts[:nHL])
+					act=Dict()
+					act[0] = x
+					nDataB = size(x)[2]
+					s=Dict() #hinge gap subgradients
+					z=Dict() #pre-activations
+					nE = 0 #total number of W components
+					nH = 0 #total number of hidden layer b components
+					nHO = 0 #total number of b components
+					soln[:gapHSum] = 0.f0
+					for l=1:L
+						W = Flux.trainable(model).layers[l].weight
+						nE += length(W)
+						if l<L
+							nH += size(W)[1]
+						end
+						nHO += size(W)[1]
+					end
+					for l=1:(L-1)
+						W = Flux.trainable(model).layers[l].weight
+						s[l,:W] = zeros(Float32,size(W)...)
+						b = Flux.trainable(model).layers[l].bias
+						s[l,:b] = zeros(Float32,size(b)...)
+						z[l] = round.(W)*act[l-1] .+ round.(b)
+						act[l] = 2*(z[l] .>= 0) .- 1
+						for i=1:size(s[l,:W])[1]
+							xiMax=1
+							GammaMax = opts[:gapH] - act[l][i,1]*z[l][i,1] 
+							for xi=2:nDataB
+								Gamma = opts[:gapH] - act[l][i,xi]*z[l][i,xi] 
+								if Gamma > GammaMax
+									xiMax=xi
+									GammaMax=Gamma
+								end
+							end
+							if GammaMax > 0
+								s[l,:W][i,:] = -act[l][i,xiMax].*(act[l-1][:,xiMax])'
+								s[l,:b][i] = -act[l][i,xiMax]
+								soln[:gapHSum] += GammaMax
+							else
+								s[l,:W][i,:] .= 0.f0
+								s[l,:b][i] = 0.f0
+							end
+						end
+						#gapPenalty = 1.f0/(nH*nDataB)
+						gapPenalty = 1.f0/nH
+						gs[1].layers[l].weight[:,:] += gapPenalty*s[l,:W]
+						gs[1].layers[l].bias[:] += gapPenalty*s[l,:b]
+					end
+				end
 				# Update the model parameters (and the Adam momenta):
 				Flux.update!(opt_state, model, gs[1])
 
@@ -446,10 +498,11 @@ opts[:nHL]=(28^2,32,)
 opts[:alg] = "SGD+STE"
 opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
 
-opts[:nEpochs]=3000
+opts[:nEpochs]=10000
 opts[:tanhp]=0
 opts[:gem]=0
 opts[:nData]=100
+#opts[:nData]=60000
 opts[:batchsize] = 100
 opts[:permdata] = opts[:nData] < 60000 ? true : false
 opts[:useProx] = 0
@@ -468,12 +521,17 @@ opts[:SGDParams] = []
 #opts[:useWNormL1] = 1.f-5
 #opts[:WDensity] = 0.2
 #opts[:WDensityLayer] = [0.3,0.5]
+opts[:gapH] = 4
 ttime = @elapsed data,soln = setupSGDSTEModel(opts)
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
 printTableRow(soln[:fluxmodel],opts,data,soln)
 
-opts[:polish] = true
+if haskey(soln,:gapHSum)
+	println("gapHSum: ",soln[:gapHSum],".")
+end
+
+#opts[:polish] = true
 if haskey(opts,:polish) && opts[:polish]
 	include("FluxMNISTMICP.jl")
 	ttime += @elapsed soln = polishHiddenLayerWeights(opts,soln; data=data, timeLim=300, checkAct=true)
