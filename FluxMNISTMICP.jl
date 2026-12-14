@@ -241,7 +241,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
 	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nData*nE))*WReg + (1.0/nE)*WProx)
 	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nHO))*WReg + (1.0/nE)*WProx)
-	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + (0.01/nH)*lossH
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + (1.0/(nH*nData))*lossH
 	@objective(model,Min, ObjExpr)
 	return M
 end
@@ -364,8 +364,11 @@ function solveMICPAiO(M,opts; soln=Dict() )
 		set_attribute(model,"TimeLimit",60)
 		optimize!(model)
 		WDensity,bDensity=0.0,0.0
+		soln[:lossval] = value(M[:loss])
+		if haskey(opts,:gapH) && opts[:gapH] > 0
+			soln[:lossHval] = value(M[:lossH])
+		end
 		for lIdx=1:L
-			soln[:lossval] = value(M[:loss])
 			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
 			soln[:WModel][lIdx] = Float32.(round.(value.(W[lIdx])))
 			WVal[:,:] = soln[:WModel][lIdx][:,:]
@@ -392,6 +395,9 @@ function solveMICPAiO(M,opts; soln=Dict() )
 		print("Optimal value | bound: ",round(objective_value(model);digits=2),
 			" | ",round(objective_bound(model);digits=2))
 		print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=2))
+		if haskey(opts,:gapH) && opts[:gapH] > 0
+			print("    LossH value: ",round(soln[:lossHval]/(M[:nH]*M[:nData]);digits=2))
+		end
 		println("    Solve time: ",round(solve_time(model);digits=1))
 		evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
 		unfixLayerWb(M; useLayers=1:(L-1))
@@ -508,6 +514,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 	# Printing state of initial model
 	evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
 	soln[:best_test_acc] = soln[:q_test_acc2]
+	soln[:lossHval] = 0.0
 	prev_opt = 1.0e6
 
 
@@ -536,6 +543,9 @@ function solveMICPBCD(M,opts; soln=Dict() )
 				soln[:opt] = objective_value(model)
 				soln[:optbd] = objective_bound(model)
 				soln[:lossval] = value(M[:loss])
+				if haskey(opts,:gapH) && opts[:gapH] > 0
+					soln[:lossHval] = value(M[:lossH])
+				end
 				if soln[:opt] < prev_opt
 					for l=keys(bcdDecomp[clblk])
 						(ii,jj)=bcdDecomp[clblk][l]
@@ -551,6 +561,9 @@ function solveMICPBCD(M,opts; soln=Dict() )
 					print("Optimal value | bound: ",round(objective_value(model);digits=2),
 						" | ",round(objective_bound(model);digits=2))
 					print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=2))
+					if haskey(opts,:gapH) && opts[:gapH] > 0
+						print("    LossH value: ",round(soln[:lossHval]/(M[:nData]*M[:nH]);digits=2))
+					end
 					println("    Solve time: ",round(solve_time(model);digits=1),
 						"    Total solve time: ",round(totalSolveTime;digits=1))
 					evaluateModel(fluxmodel,opts,data,soln)
@@ -570,7 +583,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 				println("Block update failed.")
 			end
 			fixWbIdx(M; fixIdx=bcdDecomp[clblk])
-			if haskey(soln,:lossval) && soln[:lossval]/M[:nData] < 1e-4
+			if haskey(soln,:lossval) && soln[:lossval]/M[:nData] + soln[:lossHval]/(M[:nH]*M[:nData]) < 1e-4
 				break
 			end
 			if totalSolveTime >= 7200
@@ -578,7 +591,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 			end
 			#End of BCD subproblem
 		end
-		if haskey(soln,:lossval) && soln[:lossval]/M[:nData] < 1e-4
+		if haskey(soln,:lossval) && soln[:lossval]/M[:nData] + soln[:lossHval]/(M[:nH]*M[:nData]) < 1e-4
 			break
 		end
 		if totalSolveTime >= 7200
@@ -677,16 +690,6 @@ function polishHiddenLayerWeights(opts,soln;
 		end
 		M = setupMICPModel(opts; fluxmodel=fluxmodel, data=data)
 	end
-	act=Dict()
-	act[0] = data[:train_x]
-	for l=1:length(opts[:nHL])
-		WFlux = soln[:WModel][l] = soln[:fluxmodel].layers[l].weight
-		bFlux = soln[:bModel][l] = soln[:fluxmodel].layers[l].bias
-		if l < length(opts[:nHL])
-			soln[:aaVal][l] = (WFlux*act[l-1] .+ bFlux .>= 0)
-			act[l] = 2*soln[:aaVal][l] .- 1
-		end
-	end
 
 	model = M[:model]
 	nData = M[:nData]
@@ -708,6 +711,17 @@ function polishHiddenLayerWeights(opts,soln;
 	WReg = M[:WReg]
 	bReg = M[:bReg]
 	
+	act=Dict()
+	act[0] = data[:train_x]
+	for l=1:L
+		WFlux = soln[:WModel][l] = soln[:fluxmodel].layers[l].weight
+		bFlux = soln[:bModel][l] = soln[:fluxmodel].layers[l].bias
+		if l < L
+			soln[:aaVal][l] = (WFlux*act[l-1] .+ bFlux .>= 0)
+			act[l] = 2*soln[:aaVal][l] .- 1
+		end
+	end
+
 	unusedLayers = filter(l->!(l in useLayers), 1:L)
 	fixLayerWb(M; useLayers=unusedLayers)
 	fixAllAct(M,soln; useLayers=1:(L-1))
@@ -774,7 +788,7 @@ function polishHiddenLayerWeights(opts,soln;
 		if checkAct
 			act2=Dict()
 			act2[0] = act[0]
-			for l=1:(length(opts[:nHL])-1)
+			for l=1:(L-1)
 				WFlux = soln[:fluxmodel].layers[l].weight
 				bFlux = soln[:fluxmodel].layers[l].bias
 				u = (WFlux*act2[l-1] .+ bFlux .>= 0)
