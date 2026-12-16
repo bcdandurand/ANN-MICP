@@ -319,10 +319,12 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 								s[l,:b][i] = 0.f0
 							end
 						end
-						#gapPenalty = 1.f0/(nH*nDataB)
-						gapPenalty = 1.f0/nH
-						gs[1].layers[l].weight[:,:] += gapPenalty*s[l,:W]
-						gs[1].layers[l].bias[:] += gapPenalty*s[l,:b]
+						gapHWeight = 1.f0/nH
+						if haskey(opts,:gapHParam)
+							gapHWeight *= opts[:gapHParam]
+						end
+						gs[1].layers[l].weight[:,:] += gapHWeight*s[l,:W]
+						gs[1].layers[l].bias[:] += gapHWeight*s[l,:b]
 					end
 				end
 				# Update the model parameters (and the Adam momenta):

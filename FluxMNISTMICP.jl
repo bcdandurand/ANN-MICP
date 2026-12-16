@@ -241,7 +241,11 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
 	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nData*nE))*WReg + (1.0/nE)*WProx)
 	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nHO))*WReg + (1.0/nE)*WProx)
-	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + (1.0/(nH*nData))*lossH
+	gapHWeight = 1.0/nH
+	if haskey(opts,:gapHParam)
+		gapHWeight *= opts[:gapHParam]
+	end
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + gapHWeight*lossH
 	@objective(model,Min, ObjExpr)
 	return M
 end
