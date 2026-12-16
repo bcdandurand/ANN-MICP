@@ -174,7 +174,6 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 			!uu[lIdx,:act][i,xi] --> {preact[lIdx][i,xi] <= -eta[lIdx,-1]} )
 	end
 
-
 	maxGaps=Dict()
 	M[:lossH] = lossH = AffExpr(0.0)
 	if haskey(opts,:gapH) && opts[:gapH] > 0
@@ -191,13 +190,27 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 
 
 	uu[:softmax] = @variable(model,[xi=1:nData])
+
 	hingeExpr[L] = @expression(model, [i=1:nL[L],xi=1:nData], gapL - act[L][i,xi]*(preact[L][i,xi] - uu[:softmax][xi]) )
+	if haskey(opts,:hybridMaxL1) && opts[:hybridMaxL1]
+		maxGaps[L] = @variable(model, [i=1:nL[L]])
+		for i=1:nL[L]
+			set_lower_bound(maxGaps[L][i],0.0)
+		end
+		@constraint(model,[i=1:nL[L],xi=1:nData], maxGaps[L][i] >= hingeExpr[L][i,xi])
+	end
+
 	hingeTerms[L] = @variable(model, [i=1:nL[L],xi=1:nData], base_name="hingeTermsL")
 	for i=1:nL[L],xi=1:nData
 		set_lower_bound(hingeTerms[L][i,xi],0.0)
 	end
-	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= hingeExpr[L][i,xi])
-	@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= 3*hingeExpr[L][i,xi] - 2*gapL)
+
+	if haskey(opts,:hybridMaxL1) && opts[:hybridMaxL1]
+		@constraint(model,[i=1:nL[L],xi=1:nData], hingeTerms[L][i,xi] >= hingeExpr[L][i,xi])
+	else
+		@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= hingeExpr[L][i,xi])
+		@constraint(model,[i=1:nL[L],xi=1:nData], 3*hingeTerms[L][i,xi] >= 3*hingeExpr[L][i,xi] - 2*gapL)
+	end
 
 	M[:WProx] = WProx = AffExpr(0.0)
 	if haskey(opts,:proxpt) && opts[:proxpt] > 0
@@ -238,9 +251,11 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	end
 	M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ) )
 
-	M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
-	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nData*nE))*WReg + (1.0/nE)*WProx)
-	#ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/(nHO))*WReg + (1.0/nE)*WProx)
+	if haskey(opts,:hybridMaxL1) && opts[:hybridMaxL1]
+		M[:loss] = loss = @expression(model, 0.5*sum(hingeTerms[L]) + 0.5*sqrt(nData)*sum(maxGaps[L]) )
+	else
+		M[:loss] = loss = @expression(model, sum(hingeTerms[L]))
+	end
 	gapHWeight = 1.0/nH
 	if haskey(opts,:gapHParam)
 		gapHWeight *= opts[:gapHParam]
