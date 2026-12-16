@@ -220,4 +220,10 @@ function printTableRow(model,opts,data,soln; rowtitle=opts[:alg])
 	print("&  ",round(test_acc;digits=2))
 	println("\\\\")
 	flush(stdout)
+	for l=1:length(opts[:nHL])
+		println("Printing balance of W statistics, layer $l: ")
+		println("No. of -1: ",sum(soln[:fluxmodel].layers[l].weight .== -1.f0))
+		println("No. of  0: ",sum(soln[:fluxmodel].layers[l].weight .==  0.f0))
+		println("No. of  1: ",sum(soln[:fluxmodel].layers[l].weight .==  1.f0))
+	end
 end

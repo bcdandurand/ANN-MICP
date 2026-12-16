@@ -116,6 +116,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	end
 	M[:W],M[:b],M[:preact] = W,b,preact = Dict(),Dict(),Dict()
 	WAbs,bAbs=Dict(),Dict()
+	M[:balW] = balW=Dict()
 	hingeExpr,hingeTerms=Dict(),Dict()
 	M[:hingeExpr] = hingeExpr
 	WRegTerms,bRegTerms=Dict(),Dict()
@@ -123,6 +124,14 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	M[:WMin] = opts[:WMin] = WMin = -WMax
 	for lIdx=1:L
 		W[lIdx] = @variable(model, [i=1:nL[lIdx],j=1:nL[lIdx-1]], base_name="W$lIdx")
+		if haskey(opts,:balW) && opts[:balW]
+			balW[lIdx] = @variable(model, [i=1:nL[lIdx]])
+			for i=1:nL[lIdx]
+				@constraint(model, [i=1:nL[lIdx]], balW[lIdx][i] >= sum(W[lIdx][i,:]))
+				@constraint(model, [i=1:nL[lIdx]], balW[lIdx][i] >= -sum(W[lIdx][i,:]))
+			end
+			#@constraint(model, [i=1:nL[lIdx]], sum(W[lIdx][i,:]) == 0)
+		end
 		b[lIdx] = @variable(model, [i=1:nL[lIdx]], base_name="b$lIdx")
 		for i=1:nL[lIdx]
 			set_integer(b[lIdx][i])
@@ -260,7 +269,11 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	if haskey(opts,:gapHParam)
 		gapHWeight *= opts[:gapHParam]
 	end
-	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + gapHWeight*lossH
+	M[:balWObj] = balWObj = AffExpr(0.0)
+	if haskey(opts,:balW) && opts[:balW]
+		M[:balWObj] = balWObj = @expression(model, sum( sum(balW[l]) for l=1:L) )
+	end
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + gapHWeight*lossH + (1.0/(nData*nHO))*balWObj
 	@objective(model,Min, ObjExpr)
 	return M
 end
