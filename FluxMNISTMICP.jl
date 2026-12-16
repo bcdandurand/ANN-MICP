@@ -782,7 +782,8 @@ function polishHiddenLayerWeights(opts,soln;
 				length(maxGaps[lIdx])*maxGaps[lIdx][i] >= hingeExpr[lIdx][i,xi])
 		end
 	end
-	@objective(model,Min, sum( sum( maxGaps[lIdx][i] for i=1:nL[lIdx]) for lIdx=useLayers) + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg)
+	@objective(model,Min, sum( sum( maxGaps[lIdx][i] for i=1:nL[lIdx]) for lIdx=useLayers) 
+		+ 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/(nData*nHO))*M[:balWObj] )
 	
 	set_attribute(model, "TimeLimit", timeLim)
 	set_attribute(model, "Threads", nThreads)
