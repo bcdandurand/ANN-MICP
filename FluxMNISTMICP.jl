@@ -509,8 +509,8 @@ function evaluateModel(fluxmodel,opts,data,soln; updateBest=true)
 		soln[:q_test_acc1],soln[:q_test_acc2])
 	@printf("CE Loss (training | full): (%.2e | %.2e)\n", soln[:q_loss], soln[:q_lossfull])
 	flush(stdout)
-	if updateBest && soln[:best_test_acc] < soln[:q_test_acc2]
-		soln[:best_test_acc] = soln[:q_test_acc2]
+	if updateBest && soln[:best_test_acc] < soln[:q_test_acc1]
+		soln[:best_test_acc] = soln[:q_test_acc1]
 		for l=1:opts[:L]
 			soln[:WBest][l][:,:] = soln[:WModel][l][:,:]
 			soln[:bBest][l][:] = soln[:bModel][l][:]

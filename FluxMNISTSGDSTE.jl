@@ -140,12 +140,12 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 
 
 	if preferAcc
-		train_acc1,train_acc,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],loss_fnc)
-		test_acc1,test_acc,_ = simple_accuracy(model, data[:test_x],data[:test_y],opts[:useSoftmax],loss_fnc)
-		best_test_acc = test_acc
-		best_train_acc = train_acc
-		soln[:train_acc1],soln[:train_acc],soln[:loss] = train_acc1,train_acc,loss
-		soln[:test_acc1],soln[:test_acc] = test_acc1,test_acc
+		train_acc1,train_acc2,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],loss_fnc)
+		test_acc1,test_acc2,_ = simple_accuracy(model, data[:test_x],data[:test_y],opts[:useSoftmax],loss_fnc)
+		best_test_acc = test_acc1
+		best_train_acc = train_acc1
+		soln[:train_acc1],soln[:train_acc2],soln[:loss] = train_acc1,train_acc2,loss
+		soln[:test_acc1],soln[:test_acc2] = test_acc1,test_acc2
 	else
 		soln[:loss] = loss = compute_loss(model, data[:train_x],data[:train_y],loss_fnc)
 	end
@@ -332,19 +332,13 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 
 
 				# Projecting weights onto bounds
-				if opts[:bits] > 0
-					for l=1:length(opts[:nHL])
-						W = Flux.trainable(model).layers[l].weight
-						W[W.<-opts[:bits]] .= -opts[:bits]
-						W[W.>opts[:bits]] .= opts[:bits]
-					end
-				else
-					for l=1:length(opts[:nHL])
-						W = Flux.trainable(model).layers[l].weight
-						W[W.<-1] .= -1.f0
-						W[W.>1] .= 1.f0
-					end
+				projBd = opts[:bits] > 0 ? opts[:bits]+0.5f0 : 1.5f0
+				for l=1:length(opts[:nHL])
+					W = Flux.trainable(model).layers[l].weight
+					W[W.<-projBd] .= -projBd
+					W[W.>projBd] .= projBd
 				end
+
 				# Projecting (latent) weights onto subspace summing to zero going into each node
 				if haskey(opts,:balW) && opts[:balW]
 					for l=1:length(opts[:nHL])
@@ -365,78 +359,10 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 					end
 				end
 			end # End of GD descent steps
-			
-			#=
-			if opts[:useProx] == 2
-				for l=1:length(opts[:nHL])
-					W = Flux.trainable(model).layers[l].weight
-					b = Flux.trainable(model).layers[l].bias
-					if useLatent
-						if opts[:bits] > 0
-							WProx[l][:,:] = quantize_crop(W,opts[:bits]) - WCtr[l][:,:]
-							bProx[l][:] = quantize(b,opts[:bits]) - bCtr[l][:]
-						else
-							WProx[l][:,:] = W[:,:] - WCtr[l][:,:]
-							bProx[l][:] = b[:] - bCtr[l][:]
-						end
-						#WLat[l][:,:] = (1.0-1.0/sub_it)*WLat[l][:,:] + 1.0/sub_it*WProx[l][:,:]
-						#bLat[l][:] = (1.0-1.0/sub_it)*bLat[l][:] + 1.0/sub_it*bProx[l][:]
-						#WLat[l][:,:] += 10.0/(9.0 + sub_it)*WProx[l][:,:]
-						#Lat[l][:] += 10.0/(9.0 + sub_it)*bProx[l][:]
-						#WCtr[l][:,:] = opts[:bits] > 0 ? quantize_crop(WLat[l],opts[:bits]) : WLat[:,:]
-						#bCtr[l][:] = opts[:bits] > 0 ? quantize(bLat[l],opts[:bits]) : bLat[:]
-						WCtr[l][:,:] += opts[:bits] > 0 ? quantize_crop(W,opts[:bits]) : W[:,:]
-						bCtr[l][:] += opts[:bits] > 0 ? quantize(b,opts[:bits]) : b[:]
-						WCtr[l][:,:] /= 2.0
-						bCtr[l][:] /= 2.0
-					else
-						WCtr[l][:,:] = opts[:bits] > 0 ? quantize_crop(W,opts[:bits]) : W[:,:]
-						bCtr[l][:] = opts[:bits] > 0 ? quantize(b,opts[:bits]) : b[:]
-					end
-
-				end
-				if haskey(opts,:printsubits) && opts[:printsubits]
-					acc1,acc2,l_obj = simple_accuracy(model, x, y, opts[:useSoftmax], loss_fnc)
-					train_acc1,train_acc,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],loss_fnc)
-					test_acc1,test_acc,_ = simple_accuracy(model, data[:test_x],data[:test_y],opts[:useSoftmax],loss_fnc)
-					if train_acc > best_train_acc
-						best_train_acc = train_acc
-						best_test_acc = test_acc
-						best_loss = loss
-						JLD2.jldsave(data[:filename]; model_state = Flux.state(model))
-					end
-					@printf("Step; %5d; subproblem stats: %6.2f; %.2e; %6.2f; %6.2f; %6.2f; %6.2f; best: %6.2f; %6.2f\n",
-						sub_it,l_obj,prox_mag,gs_mag,acc2,train_acc,test_acc,best_train_acc,best_test_acc)
-					flush(stdout)
-					flush(stderr)
-				end
-				if haskey(opts,:WbInt) && opts[:WbInt] == 1
-					for l=1:length(opts[:nHL])
-						W = Flux.trainable(model).layers[l].weight
-						b = Flux.trainable(model).layers[l].bias
-						W[:,:] = WCtr[l][:,:]
-						b[:] = bCtr[l][:]
-						#W[:,:] = WLat[l][:,:]
-						#b[:] = bLat[l][:]
-					end
-				elseif haskey(opts,:WbInt) && opts[:WbInt] == 2
-					for l=1:length(opts[:nHL])
-						W = Flux.trainable(model).layers[l].weight
-						b = Flux.trainable(model).layers[l].bias
-						if opts[:bits] > 0
-							W[:,:] = Float32.(rand(-opts[:bits]:opts[:bits],size(W)...)) #Forget last W
-							b[:] = zeros(Float32,size(b)...) #Forget last b
-						else
-							W[:,:] = 2.f0*rand(Float32,size(W)...) .- 1.f0  #Forget last W
-							b[:] = zeros(Float32,size(b)...) #Forget last b
-						end
-					end
-				end
-			end
-			=#
 			sub_it += 1
 		end
 		#Flux.thaw!(opt_state.layers[nLayers-(epoch-1)%nLayers])
+		#=
 		if opts[:useProx] == 1
 			for l=1:length(opts[:nHL])
 				W = Flux.trainable(model).layers[l].weight
@@ -457,22 +383,22 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 				end
 			end
 		end
+		=#
 	
 		# Report on train and test
 		if preferAcc
-			train_acc1,train_acc,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],loss_fnc)
-			test_acc1,test_acc,_ = simple_accuracy(model, data[:test_x],data[:test_y],opts[:useSoftmax],loss_fnc)
-			if test_acc > best_test_acc
-				best_test_acc = test_acc
-				best_train_acc = train_acc
+			train_acc1,train_acc2,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],loss_fnc)
+			test_acc1,test_acc2,_ = simple_accuracy(model, data[:test_x],data[:test_y],opts[:useSoftmax],loss_fnc)
+			if test_acc1 > best_test_acc
+				best_test_acc = test_acc1
+				best_train_acc = train_acc1
 				best_loss = loss
 				JLD2.jldsave(data[:filename]; model_state = Flux.state(model))
-				soln[:train_acc1],soln[:train_acc],soln[:loss] = train_acc1,train_acc,loss
-				soln[:test_acc1],soln[:test_acc] = test_acc1,test_acc
-				#@printf("After epoch %4d  %8.4f  %6.2f  %6.2f best train/test %6.2f  %6.2f\n",epoch,loss,train_acc,test_acc,best_train_acc,best_test_acc)
+				soln[:train_acc1],soln[:train_acc2],soln[:loss] = train_acc1,train_acc2,loss
+				soln[:test_acc1],soln[:test_acc2] = test_acc1,test_acc2
 			end
 			if mod(epoch,100)==0 || epoch <= 100 || epoch == opts[:nEpochs]
-				@printf("After epoch %4d  %.2e  %6.2f  %6.2f best train/test %6.2f  %6.2f\n",epoch,loss,train_acc,test_acc,best_train_acc,best_test_acc)
+				@printf("After epoch %4d  %.2e  %6.2f  %6.2f best train/test %6.2f  %6.2f\n",epoch,loss,train_acc1,test_acc1,best_train_acc,best_test_acc)
 			end
 		else
 			loss = compute_loss(model, data[:train_x],data[:train_y],loss_fnc)
@@ -480,7 +406,7 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 				best_loss = loss
 				JLD2.jldsave(data[:filename]; model_state = Flux.state(model))
 			end
-			@printf("After epoch %4d  %.2e  %6.2f  %6.2f\n",epoch,loss,train_acc,test_acc)
+			@printf("After epoch %4d  %.2e  %6.2f  %6.2f\n",epoch,loss,train_acc1,test_acc1)
 		end
 		flush(stdout)
 		flush(stderr)
@@ -500,11 +426,11 @@ opts[:nHL]=(28^2,32,)
 opts[:alg] = "SGD+STE"
 opts[:bits]=1  # bits 0 (no quantisation); bits -1 (binarisation of weights {-1,1})
 
-opts[:nEpochs]=10000
+opts[:nEpochs]=100
 opts[:tanhp]=0
 opts[:gem]=0
-opts[:nData]=100
-#opts[:nData]=60000
+#opts[:nData]=100
+opts[:nData]=60000
 opts[:batchsize] = 100
 opts[:permdata] = opts[:nData] < 60000 ? true : false
 opts[:useProx] = 0
@@ -523,7 +449,7 @@ opts[:SGDParams] = []
 #opts[:useWNormL1] = 1.f-5
 #opts[:WDensity] = 0.2
 #opts[:WDensityLayer] = [0.3,0.5]
-opts[:gapH] = 4
+#opts[:gapH] = 4
 ttime = @elapsed data,soln = setupSGDSTEModel(opts)
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
