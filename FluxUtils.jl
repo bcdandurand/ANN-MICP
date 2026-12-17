@@ -227,12 +227,17 @@ function printTableRow(model,opts,data,soln; rowtitle=opts[:alg])
 	print("&  ",round(test_acc2;digits=2))
 
 	println("\\\\")
-	flush(stdout)
 
 	for l=1:length(opts[:nHL])
 		println("Printing balance of W statistics, layer $l: ")
-		println("No. of -1: ",sum(soln[:fluxmodel].layers[l].weight .== -1.f0))
-		println("No. of  0: ",sum(soln[:fluxmodel].layers[l].weight .==  0.f0))
-		println("No. of  1: ",sum(soln[:fluxmodel].layers[l].weight .==  1.f0))
+		W = soln[:fluxmodel].layers[l].weight 
+		totalNoW = length(W)
+		noW = Dict()
+		for wval=-1:1
+			noW[wval] = sum(W .== wval)
+			noW[wval,:p] = 100*noW[wval]/totalNoW
+			@printf("Layer %2d, No. of W = %2d: %8d  (%6.2f%%)\n",l,wval,noW[wval],noW[wval,:p])
+		end
 	end
+	flush(stdout)
 end
