@@ -23,7 +23,9 @@ function setOptDefaultsMICP(opts=Dict())
 	println("Softmax built into model: ",useSoftmax)
 	opts[:loss_fnc] = haskey(opts,:loss_fnc) ? opts[:loss_fnc] : (useSoftmax ? Flux.crossentropy : Flux.logitcrossentropy)
 	opts[:useWReg] = useWReg = haskey(opts,:useWReg) ? opts[:useWReg] : false
+	opts[:usebReg] = usebReg = haskey(opts,:usebReg) ? opts[:usebReg] : true
 	println("Using weight regularisation: ",useWReg)
+	println("Using bias regularisation: ",usebReg)
 
 	if !haskey(opts,:act)
 		opts[:act] = act = actfncs[0,0]
@@ -250,15 +252,17 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 		
 	end
 	M[:bReg] = bReg = AffExpr(0.0)
-	for lIdx=1:L
-		uu[lIdx,:b] = @variable(model,[i=1:nL[lIdx]], base_name="auxbReg$lIdx")
-		for i=1:nL[lIdx]
-			set_lower_bound(uu[lIdx,:b][i],0)
+	if haskey(opts,:usebReg) && opts[:usebReg]
+		for lIdx=1:L
+			uu[lIdx,:b] = @variable(model,[i=1:nL[lIdx]], base_name="auxbReg$lIdx")
+			for i=1:nL[lIdx]
+				set_lower_bound(uu[lIdx,:b][i],0)
+			end
+			@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= -b[lIdx][i]-1)
+			@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= b[lIdx][i]-1)
 		end
-		@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= -b[lIdx][i]-1)
-		@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= b[lIdx][i]-1)
+		M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ) )
 	end
-	M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ) )
 
 	if haskey(opts,:hybridMaxL1) && opts[:hybridMaxL1]
 		M[:loss] = loss = @expression(model, 0.5*sum(hingeTerms[L]) + 0.5*sqrt(nData)*sum(maxGaps[L]) )
@@ -423,9 +427,11 @@ function solveMICPAiO(M,opts; soln=Dict() )
 		end
 		WDensity /= M[:nE]
 		bDensity /= M[:nHO]
+		soln[:opt] = objective_value(model)
+		soln[:optbd] = objective_bound(model)
 		println("|W| average ",round(100*WDensity;digits=2), "    |b| average ", round(100*bDensity;digits=2) )
-		print("Optimal value | bound: ",round(objective_value(model);digits=2),
-			" | ",round(objective_bound(model);digits=2))
+		print("Optimal value | bound: ",round(soln[:opt];digits=2),
+			" | ",round(soln[:optbd];digits=2))
 		print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=2))
 		if haskey(opts,:gapH) && opts[:gapH] > 0
 			print("    LossH value: ",round(soln[:lossHval]/(M[:nH]*M[:nData]);digits=2))
@@ -711,7 +717,7 @@ function unfixAllAct(M; useLayers=1:(M[:L]-1))
 end
 function polishHiddenLayerWeights(opts,soln; 
 	M=nothing, data=nothing, gapN=4.0, timeLim=1800, nThreads=0, silent=false, 
-	WReg=1.0, bReg=1.0, useLayers=1:(opts[:L]-1), checkAct=false )
+	useLayers=1:(opts[:L]-1), checkAct=false )
 
 	if M==nothing
 		soln[:aaVal],soln[:WModel],soln[:bModel]=Dict(),Dict(),Dict()
