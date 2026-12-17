@@ -352,10 +352,8 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 				if haskey(opts,:balb) && opts[:balb]
 					for l=1:(length(opts[:nHL])-1)
 						b = Flux.trainable(model).layers[l].bias
-						for i=1:length(b)
-							meanb = mean(b[i])
-							b[:] = b[:] .- meanb
-						end
+						meanb = mean(b)
+						b[:] = b[:] .- meanb
 					end
 				end
 				
