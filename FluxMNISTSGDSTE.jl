@@ -349,6 +349,15 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 						end
 					end
 				end
+				if haskey(opts,:balb) && opts[:balb]
+					for l=1:(length(opts[:nHL])-1)
+						b = Flux.trainable(model).layers[l].bias
+						for i=1:length(b)
+							meanb = mean(b[i])
+							b[:] = b[:] .- meanb
+						end
+					end
+				end
 				
 
 				if haskey(opts,:bZero) && opts[:bZero]
@@ -444,7 +453,8 @@ opts[:SGDParams] = []
 #opts[:bZero] = true
 #opts[:useSoftmax] = false
 #opts[:useHingeLoss] = true
-#opts[:balW] = true
+opts[:balW] = true
+opts[:balb] = true
 #opts[:useWNormL2] = 1.f-5
 #opts[:useWNormL1] = 1.f-5
 #opts[:WDensity] = 0.2
