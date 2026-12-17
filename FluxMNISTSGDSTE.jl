@@ -462,6 +462,10 @@ end
 #opts[:polish] = true
 if haskey(opts,:polish) && opts[:polish]
 	include("FluxMNISTMICP.jl")
+	if !haskey(opts,:WDensity)
+		opts[:WDensity] = 0.67
+	end
+	opts[:balWEq] = true
 	ttime += @elapsed soln = polishHiddenLayerWeights(opts,soln; data=data, timeLim=300, checkAct=true)
 	soln[:ttime] = ttime
 	println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")

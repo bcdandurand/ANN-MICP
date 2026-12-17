@@ -132,7 +132,8 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 				@constraint(model, [i=1:nL[lIdx]], balW[lIdx][i] >= sum(W[lIdx][i,:]))
 				@constraint(model, [i=1:nL[lIdx]], balW[lIdx][i] >= -sum(W[lIdx][i,:]))
 			end
-			#@constraint(model, [i=1:nL[lIdx]], sum(W[lIdx][i,:]) == 0)
+		elseif haskey(opts,:balWEq) && opts[:balWEq]
+			@constraint(model, [i=1:nL[lIdx]], sum(W[lIdx][i,:]) == 0)
 		end
 		b[lIdx] = @variable(model, [i=1:nL[lIdx]], base_name="b$lIdx")
 		for i=1:nL[lIdx]
