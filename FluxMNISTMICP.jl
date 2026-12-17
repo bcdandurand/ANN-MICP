@@ -262,7 +262,17 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 			@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= -b[lIdx][i]-1)
 			@constraint(model,[i=1:nL[lIdx]], uu[lIdx,:b][i] >= b[lIdx][i]-1)
 		end
-		M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b][i] for i=1:nL[lIdx]) for lIdx=1:L ) )
+		M[:bReg] = bReg = @expression(model, sum( sum(uu[lIdx,:b]) for lIdx=1:L ) )
+	end
+	#Enforcing tendency for b values to be balanced within layers (roughly summing to 0)
+	M[:balb] = balb = AffExpr(0.0)
+	if haskey(opts,:balb) && opts[:balb]
+		for lIdx=1:L
+			uu[lIdx,:balb] = @variable(model, base_name="auxbalb$lIdx")
+			@constraint(model, uu[lIdx,:balb] >= -sum(b[lIdx]) )
+			@constraint(model, uu[lIdx,:balb] >=  sum(b[lIdx]) )
+		end
+		M[:balb] = balb = @expression(model, sum( uu[lIdx,:balb] for lIdx=1:L ) )
 	end
 
 	if haskey(opts,:hybridMaxL1) && opts[:hybridMaxL1]
@@ -278,7 +288,8 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	if haskey(opts,:balW) && opts[:balW]
 		M[:balWObj] = balWObj = @expression(model, sum( sum(balW[l]) for l=1:L) )
 	end
-	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/nE)*WProx) + gapHWeight*lossH + (1.0/(nData*nHO))*balWObj
+	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg 
+		+ (1.0/nE)*WProx + gapHWeight*lossH + (1.0/(nData*nHO))*balWObj + 1.0/(nData*nHO)*balb)
 	@objective(model,Min, ObjExpr)
 	return M
 end
@@ -860,12 +871,14 @@ if opts[:alg] == "BCD"
 else
 	opts[:McCormick] = true
 end
-opts[:hingeLgap] = 12 
+opts[:hingeLgap] = 4 
 opts[:timelimit] = 3600
 #opts[:WDensity] = 0.7
 #opts[:polish] = true
 #opts[:proxpt] = 1.0
-opts[:gapH] = 4.0
+#opts[:gapH] = 4.0
+opts[:usebReg] = true
+opts[:balb] = false
 ttime = @elapsed M = setupMICPModel(opts)
 data = M[:data]
 if opts[:alg] == "NoRel"
