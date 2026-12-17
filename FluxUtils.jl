@@ -201,25 +201,34 @@ function printTableRow(model,opts,data,soln; rowtitle=opts[:alg])
 			print("x")
 		end
 	end
-	train_acc1,train_acc,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
-	test_acc1,test_acc,_ = simple_accuracy(model, data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
-	#print("&  tanh",opts[:tanhp],"-",opts[:gem])
+	train_acc1,train_acc2,loss = simple_accuracy(model, data[:train_x],data[:train_y],opts[:useSoftmax],opts[:loss_fnc])
+	test_acc1,test_acc2,_ = simple_accuracy(model, data[:test_x],data[:test_y],opts[:useSoftmax],opts[:loss_fnc])
+
 	print("&  ",opts[:lossdescr])
 	print("&  ",Int(round(soln[:ttime])))
 	if haskey(soln,:opt)
 		@printf("&  %.4f",soln[:opt])
 	end
 	@printf("&  %.2e",loss)
-	print("&  ",round(train_acc;digits=2))
 	if haskey(soln,:q_lossfull)
 		@printf("&  %.2e",soln[:q_lossfull])
-		print("&  ",round(soln[:q_trainfull_acc2];digits=2))
-		#println("Full training accuracy (weak/strong) + ce_loss:   ",soln[:q_trainfull_acc1]," ",soln[:q_trainfull_acc2], " + ", soln[:q_lossfull])
 	end
 
-	print("&  ",round(test_acc;digits=2))
+	print("&  ",round(train_acc1;digits=2))
+	if haskey(soln,:q_trainfull_acc1)
+		print("&  ",round(soln[:q_trainfull_acc1];digits=2))
+	end
+	print("&  ",round(test_acc1;digits=2))
+
+	print("&  |",round(train_acc2;digits=2))
+	if haskey(soln,:q_trainfull_acc2)
+		print("&  ",round(soln[:q_trainfull_acc2];digits=2))
+	end
+	print("&  ",round(test_acc2;digits=2))
+
 	println("\\\\")
 	flush(stdout)
+
 	for l=1:length(opts[:nHL])
 		println("Printing balance of W statistics, layer $l: ")
 		println("No. of -1: ",sum(soln[:fluxmodel].layers[l].weight .== -1.f0))
