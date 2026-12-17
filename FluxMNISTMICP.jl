@@ -190,12 +190,14 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	M[:lossH] = lossH = AffExpr(0.0)
 	if haskey(opts,:gapH) && opts[:gapH] > 0
 		for lIdx=1:(L-1)
-			hingeExpr[lIdx] = @expression(model, [i=1:nL[lIdx],xi=1:nData], opts[:gapH] - act[lIdx][i,xi]*preact[lIdx][i,xi] )
 			maxGaps[lIdx] = @variable(model, [i=1:nL[lIdx]])
 			for i=1:nL[lIdx]
 				set_lower_bound(maxGaps[lIdx][i],0.0)
 			end
-			@constraint(model,[i=1:nL[lIdx],xi=1:nData], maxGaps[lIdx][i] >= hingeExpr[lIdx][i,xi])
+			@constraint(model, [i=1:nL[lIdx],xi=1:nData],  
+				uu[lIdx,:act][i,xi] --> {maxGaps[lIdx][i] >= opts[:gapH] - preact[lIdx][i,xi]} )
+			@constraint(model, [i=1:nL[lIdx],xi=1:nData],  
+				!uu[lIdx,:act][i,xi] --> {maxGaps[lIdx][i] >= opts[:gapH] + preact[lIdx][i,xi]} )
 		end
 		M[:lossH] = lossH = @expression(model, sum( sum(maxGaps[lIdx]) for lIdx=1:(L-1)))
 	end
