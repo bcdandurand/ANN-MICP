@@ -575,6 +575,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 	evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
 	soln[:best_test_acc] = soln[:q_test_acc2]
 	soln[:lossHval] = 0.0
+	soln[:lossHobj] = 0.0
 	prev_opt = 1.0e6
 
 

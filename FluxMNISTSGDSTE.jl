@@ -332,7 +332,7 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 
 
 				# Projecting weights onto bounds
-				projBd = opts[:bits] > 0 ? opts[:bits]+0.5f0 : 1.5f0
+				projBd = opts[:bits] > 0 ? opts[:bits] : 1.f0
 				for l=1:length(opts[:nHL])
 					W = Flux.trainable(model).layers[l].weight
 					W[W.<-projBd] .= -projBd
