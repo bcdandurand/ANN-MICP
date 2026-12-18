@@ -421,6 +421,10 @@ function solveMICPAiO(M,opts; soln=Dict() )
 		soln[:lossval] = value(M[:loss])
 		if haskey(opts,:gapH) && opts[:gapH] > 0
 			soln[:lossHval] = value(M[:lossH])
+			soln[:lossHobj] = value(M[:lossH])/M[:nH]
+			if haskey(opts,:gapHParam)
+				soln[:lossHobj] *= opts[:gapHParam]
+			end
 		end
 		for lIdx=1:L
 			WVal = Flux.trainable(fluxmodel).layers[lIdx].weight
@@ -450,9 +454,9 @@ function solveMICPAiO(M,opts; soln=Dict() )
 		println("|W| average ",round(100*WDensity;digits=2), "    |b| average ", round(100*bDensity;digits=2) )
 		print("Optimal value | bound: ",round(soln[:opt];digits=2),
 			" | ",round(soln[:optbd];digits=2))
-		print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=2))
+		print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=4))
 		if haskey(opts,:gapH) && opts[:gapH] > 0
-			print("    LossH value: ",round(soln[:lossHval]/(M[:nH]*M[:nData]);digits=2))
+			print("    LossH value: ",round(soln[:lossHobj];digits=4))
 		end
 		println("    Solve time: ",round(solve_time(model);digits=1))
 		evaluateModel(fluxmodel,opts,data,soln; updateBest=false)
@@ -601,6 +605,10 @@ function solveMICPBCD(M,opts; soln=Dict() )
 				soln[:lossval] = value(M[:loss])
 				if haskey(opts,:gapH) && opts[:gapH] > 0
 					soln[:lossHval] = value(M[:lossH])
+					soln[:lossHobj] = value(M[:lossH])/M[:nH]
+					if haskey(opts,:gapHParam)
+						soln[:lossHobj] *= opts[:gapHParam]
+					end
 				end
 				if soln[:opt] < prev_opt
 					for l=keys(bcdDecomp[clblk])
@@ -616,9 +624,9 @@ function solveMICPBCD(M,opts; soln=Dict() )
 					end
 					print("Optimal value | bound: ",round(objective_value(model);digits=2),
 						" | ",round(objective_bound(model);digits=2))
-					print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=2))
+					print("    Loss value: ",round(soln[:lossval]/M[:nData];digits=4))
 					if haskey(opts,:gapH) && opts[:gapH] > 0
-						print("    LossH value: ",round(soln[:lossHval]/(M[:nData]*M[:nH]);digits=2))
+						print("    LossH value: ",round(soln[:lossHobj];digits=4))
 					end
 					println("    Solve time: ",round(solve_time(model);digits=1),
 						"    Total solve time: ",round(totalSolveTime;digits=1))
@@ -639,7 +647,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 				println("Block update failed.")
 			end
 			fixWbIdx(M; fixIdx=bcdDecomp[clblk])
-			if haskey(soln,:lossval) && soln[:lossval]/M[:nData] + soln[:lossHval]/(M[:nH]*M[:nData]) < 1e-4
+			if haskey(soln,:lossval) && soln[:lossval]/M[:nData] + soln[:lossHobj] < 1e-4
 				break
 			end
 			if totalSolveTime >= 7200
@@ -647,7 +655,7 @@ function solveMICPBCD(M,opts; soln=Dict() )
 			end
 			#End of BCD subproblem
 		end
-		if haskey(soln,:lossval) && soln[:lossval]/M[:nData] + soln[:lossHval]/(M[:nH]*M[:nData]) < 1e-4
+		if haskey(soln,:lossval) && soln[:lossval]/M[:nData] + soln[:lossHobj] < 1e-4
 			break
 		end
 		if totalSolveTime >= 7200
