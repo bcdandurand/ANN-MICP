@@ -331,14 +331,6 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 				Flux.update!(opt_state, model, gs[1])
 
 
-				# Projecting weights onto bounds
-				projBd = opts[:bits] > 0 ? opts[:bits] : 1.f0
-				for l=1:length(opts[:nHL])
-					W = Flux.trainable(model).layers[l].weight
-					W[W.<-projBd] .= -projBd
-					W[W.>projBd] .= projBd
-				end
-
 				# Projecting (latent) weights onto subspace summing to zero going into each node
 				if haskey(opts,:balW) && opts[:balW]
 					for l=1:length(opts[:nHL])
@@ -355,6 +347,14 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 						meanb = mean(b)
 						b[:] = b[:] .- meanb
 					end
+				end
+
+				# Projecting weights onto bounds
+				projBd = opts[:bits] > 0 ? opts[:bits] : 1.f0
+				for l=1:length(opts[:nHL])
+					W = Flux.trainable(model).layers[l].weight
+					W[W.<-projBd] .= -projBd
+					W[W.>projBd] .= projBd
 				end
 				
 
