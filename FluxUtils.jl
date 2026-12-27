@@ -228,6 +228,8 @@ function printTableRow(model,opts,data,soln; rowtitle=opts[:alg])
 
 	println("\\\\")
 
+	act=Dict()
+	act[0] = data[:train_x]
 	for l=1:length(opts[:nHL])
 		println("Printing balance of W,b statistics, layer $l: ")
 		W = soln[:fluxmodel].layers[l].weight 
@@ -240,6 +242,10 @@ function printTableRow(model,opts,data,soln; rowtitle=opts[:alg])
 			@printf("Layer %2d, No. of W = %2d: %8d  (%6.2f%%)\n",l,wval,noW[wval],noW[wval,:p])
 		end
 		@printf("Sum of b[%d] = %6.0f\n",l,sum(b))
+		if l<length(opts[:nHL])
+			act[l] = 2.f0*(W*act[l-1] .+ b .>= 0) .- 1.f0
+			println("act[$l] stats:  mean ", mean(act[l]), " std ",std(act[l]))
+		end
 	end
 	flush(stdout)
 end

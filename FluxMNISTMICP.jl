@@ -271,6 +271,8 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	if haskey(opts,:balb) && opts[:balb]
 		for lIdx=1:(L-1)
 			uu[lIdx,:balb] = @variable(model, base_name="auxbalb$lIdx")
+			#@constraint(model, uu[lIdx,:balb] >= -(sum(b[lIdx])+round(nL[lIdx]/2)))
+			#@constraint(model, uu[lIdx,:balb] >=   sum(b[lIdx])+round(nL[lIdx]/2) )
 			@constraint(model, uu[lIdx,:balb] >= -sum(b[lIdx]) )
 			@constraint(model, uu[lIdx,:balb] >=  sum(b[lIdx]) )
 		end
