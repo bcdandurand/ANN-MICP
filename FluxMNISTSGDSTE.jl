@@ -327,6 +327,20 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 						gs[1].layers[l].bias[:] += gapHWeight*s[l,:b]
 					end
 				end
+				if haskey(opts,:balWbSG) && opts[:balWbSG]
+					L=length(opts[:nHL])
+					for l=1:L
+						W = round.(Flux.trainable(model).layers[l].weight)
+						sg = sign.(sum(W;dims=2))
+						gs[1].layers[l].weight[:,:] .+= 1.f0/length(W)*sg
+					end
+					for l=1:(L-1)
+						b = round.(Flux.trainable(model).layers[l].bias)
+						sg = sign(sum(b))
+						gs[1].layers[l].bias[:] .+= 1.f0/length(b)*sg
+					end
+				end
+
 				# Update the model parameters (and the Adam momenta):
 				Flux.update!(opt_state, model, gs[1])
 
