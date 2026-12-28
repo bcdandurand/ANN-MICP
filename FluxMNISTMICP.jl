@@ -205,6 +205,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	if haskey(opts,:balact) && opts[:balact]
 		for lIdx=1:(L-1)
 			uu[lIdx,:balact] = @variable(model)
+			set_lower_bound(uu[lIdx,:balact],0.0)
 			@constraint(model, uu[lIdx,:balact] >=  sum(uu[lIdx,:act]) )
 			@constraint(model, uu[lIdx,:balact] >= -sum(uu[lIdx,:act]) )
 		end
