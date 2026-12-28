@@ -201,6 +201,16 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 		end
 	end
 
+	M[:balactObj] = AffExpr(0.0)
+	if haskey(opts,:balact) && opts[:balact]
+		for lIdx=1:(L-1)
+			uu[lIdx,:balact] = @variable(model)
+			@constraint(model, uu[lIdx,:balact] >=  sum(uu[lIdx,:act]) )
+			@constraint(model, uu[lIdx,:balact] >= -sum(uu[lIdx,:act]) )
+		end
+		M[:balactObj] = @expression(model, sum( uu[lIdx,:balact] for lIdx=1:(L-1)))
+	end
+
 
 	maxGaps=Dict()
 	M[:lossH] = lossH = AffExpr(0.0)
@@ -314,7 +324,7 @@ function setupMICPModel(opts=Dict(); fluxmodel=nothing, data=nothing, M=Dict())
 	end
 	ObjExpr = @expression(model, (1.0/nData)*loss + 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg 
 		+ (1.0/nE)*WProx + gapHWeight*lossH + (1.0/(nData*nHO))*balWObj + 1.0/(nData*nH)*balb
-		+ (1.0/nData)*M[:actconstrObj] )
+		+ (1.0/nData)*M[:actconstrObj] + (1.0/(nData*nH))*M[:balactObj] )
 	@objective(model,Min, ObjExpr)
 	return M
 end
@@ -837,7 +847,7 @@ function polishHiddenLayerWeights(opts,soln;
 	end
 	@objective(model,Min, sum( sum( maxGaps[lIdx][i] for i=1:nL[lIdx]) for lIdx=useLayers) 
 		+ 1.0/(nData*nHO)*bReg + (1.0/nE)*WReg + (1.0/(nData*nHO))*M[:balWObj] + 1.0/(nData*nH)*M[:balb] 
-		+ (1.0/nData)*M[:actconstrObj] )
+		+ (1.0/nData)*M[:actconstrObj] + (1.0/(nData*nH))*M[:balactObj] )
 	
 	set_attribute(model, "TimeLimit", timeLim)
 	set_attribute(model, "Threads", nThreads)
