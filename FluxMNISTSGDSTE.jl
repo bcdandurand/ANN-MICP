@@ -185,6 +185,17 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 		rho = 0
 	end
 =#
+	L=length(opts[:nHL]) # number of layers
+	nE,nH,nHO = 0,0,0 # total number of W, (hidden) b components
+	for l=1:L
+		W = Flux.trainable(model).layers[l].weight
+		nE += length(W)
+		if l<L
+			nH += size(W)[1]
+		end
+		nHO += size(W)[1]
+	end
+
 	for epoch in 1:opts[:nEpochs]
 		#loss = 0.0
 		loss = 1e6
@@ -249,11 +260,9 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 				end
 				if haskey(opts,:WDensity) && opts[:WDensity] >= 0 && opts[:WDensity] < 1
 					nNZW = 0
-					nE = 0
 					for l=1:length(opts[:nHL])
 						W = Flux.trainable(model).layers[l].weight
 						nNZW += sum(abs.(W))
-						nE += length(W)
 					end
 					if nNZW > opts[:WDensity]*nE
 						for l=1:length(opts[:nHL])
@@ -266,33 +275,70 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 					for l=1:length(opts[:nHL])
 						W = Flux.trainable(model).layers[l].weight
 						nNZW = sum(abs.(W))
-						nE = length(W)
-						if nNZW > opts[:WDensityLayer][l]*nE
+						nW = length(W)
+						if nNZW > opts[:WDensityLayer][l]*nW
 							W = Flux.trainable(model).layers[l].weight
-							gs[1].layers[l].weight[:,:] += (1.f0/nE)*sign.(W[:,:])
+							gs[1].layers[l].weight[:,:] += (1.f0/nW)*sign.(W[:,:])
 						end
 					end
 				end
-				#if haskey(opts,:gapH) && epoch/opts[:nEpochs] > 0.9
-				if haskey(opts,:gapH)
-					L=length(opts[:nHL])
+				if haskey(opts,:skewact) && opts[:skewact]!=0.f0
 					act=Dict()
 					act[0] = x
 					nDataB = size(x)[2]
-					s=Dict() #hinge gap subgradients
-					z=Dict() #pre-activations
-					nE = 0 #total number of W components
-					nH = 0 #total number of hidden layer b components
-					nHO = 0 #total number of b components
-					soln[:gapHSum] = 0.f0
-					for l=1:L
+					mp = -sign(opts[:skewact])
+					s,z=Dict(),Dict() #hinge gap subgradients, pre-activations
+					for l=1:(L-1)
 						W = Flux.trainable(model).layers[l].weight
-						nE += length(W)
-						if l<L
-							nH += size(W)[1]
+						s[l,:W] = zeros(Float32,size(W)...)
+						b = Flux.trainable(model).layers[l].bias
+						s[l,:b] = mp*ones(Float32,size(b)...)
+						z[l] = round.(W)*act[l-1] .+ round.(b)
+						act[l] = 2*(z[l] .>= 0) .- 1
+						threshold = round(opts[:skewact]*length(act[l]))
+						if mp*sum(act[l]) > mp*threshold
+							for xi=1:nDataB
+								s[l,:W] .+= act[l-1][:,xi]'
+							end
+							s[l,:W] /= nDataB*mp
+							nWb = length(W)+length(b)
+							gs[1].layers[l].weight[:,:] += s[l,:W]
+							gs[1].layers[l].bias[:] += s[l,:b]
 						end
-						nHO += size(W)[1]
 					end
+				end
+				if haskey(opts,:balact) && opts[:balact]
+					act=Dict()
+					act[0] = x
+					nDataB = size(x)[2]
+					s,z=Dict(),Dict() #hinge gap subgradients, pre-activations
+					for l=1:(L-1)
+						W = Flux.trainable(model).layers[l].weight
+						s[l,:W] = zeros(Float32,size(W)...)
+						b = Flux.trainable(model).layers[l].bias
+						s[l,:b] = ones(Float32,size(b)...)
+						z[l] = round.(W)*act[l-1] .+ round.(b)
+						act[l] = 2*(z[l] .>= 0) .- 1
+						pm = Float32(sum(act[l])/length(act[l]))
+						if pm!=0
+							for xi=1:nDataB
+								s[l,:W] .+= act[l-1][:,xi]'
+							end
+							s[l,:W] /= nDataB
+							s[l,:W] *= pm
+							s[l,:b] *= pm
+							nWb = length(W)+length(b)
+							gs[1].layers[l].weight[:,:] += s[l,:W]
+							gs[1].layers[l].bias[:] += s[l,:b]
+						end
+					end
+				end
+				if haskey(opts,:gapH)
+					act=Dict()
+					act[0] = x
+					nDataB = size(x)[2]
+					s,z=Dict(),Dict() #hinge gap subgradients, pre-activations
+					soln[:gapHSum] = 0.f0
 					for l=1:(L-1)
 						W = Flux.trainable(model).layers[l].weight
 						s[l,:W] = zeros(Float32,size(W)...)
@@ -344,7 +390,7 @@ function trainSGDSTE(model, data, opts; soln=Dict(), preferAcc=true)
 				# Update the model parameters (and the Adam momenta):
 				Flux.update!(opt_state, model, gs[1])
 
-
+				## Projection based updates
 				# Projecting (latent) weights onto subspace summing to zero going into each node
 				if haskey(opts,:balW) && opts[:balW]
 					for l=1:length(opts[:nHL])
@@ -465,13 +511,16 @@ opts[:SGDParams] = []
 #opts[:bZero] = true
 #opts[:useSoftmax] = false
 #opts[:useHingeLoss] = true
-opts[:balW] = true
-opts[:balb] = true
+#opts[:balW] = true
+#opts[:balb] = true
+opts[:balWbSG]=true
 #opts[:useWNormL2] = 1.f-5
 #opts[:useWNormL1] = 1.f-5
 #opts[:WDensity] = 0.2
 #opts[:WDensityLayer] = [0.3,0.5]
 #opts[:gapH] = 4
+#opts[:skewact] = -0.5f0
+opts[:balact] = true
 ttime = @elapsed data,soln = setupSGDSTEModel(opts)
 soln[:ttime] = ttime
 println("Finished after ",round(soln[:ttime];digits=2)," seconds.\n")
